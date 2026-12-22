@@ -41,6 +41,12 @@
 .urgent { position: fixed; z-index: 60; top: 60px; left: 50%; transform: translateX(-50%); width: min(600px, 94vw); display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 16px; border-radius: 8px; background: #b3261e; color: #fff; font-size: 20px; }
 .urgent-pill, .mark-no-go { background: var(--error-container); color: var(--error-50); }
 
+.history { max-width: 860px; margin: 0 auto; padding: 16px; display: grid; gap: 12px; }
+.history h1, .history p { margin: 0; }
+.history .feed { max-height: none; }
+.record-ok { color: var(--success-50); }
+.record-bad { color: var(--error-50); font-weight: 700; }
+
 /* phone: map first, details below */
 @media (max-width: 800px) {
   .incident { grid-template-columns: 1fr; grid-template-rows: auto 55vh auto; height: auto; }

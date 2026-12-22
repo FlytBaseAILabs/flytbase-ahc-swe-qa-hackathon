@@ -8,6 +8,7 @@ import { controlRouter } from './control/router.js';
 import { FaultController } from './control/faults.js';
 import { SimClient } from './control/sim-client.js';
 import { VideoController } from './control/video.js';
+import { createDroneLog } from './incidents/drone-log.js';
 import { createIncidents } from './incidents/incidents.js';
 import { RetainedStore } from './socket/retained.js';
 import { attachSocket } from './socket/server.js';
@@ -36,6 +37,7 @@ export function createApp(opts: AppOptions) {
   let faults: FaultController | undefined;
 
   const incidents=createIncidents(opts.incidentFile ?? join(publicDir, '..', 'data', 'incident-events.jsonl'), (id) => hub.cutOff(id));
+  const droneLog=createDroneLog(incidents.noteDrone);
 
   const hub = attachSocket(httpServer, {
     simSharedSecret: opts.simSharedSecret,
@@ -50,9 +52,11 @@ export function createApp(opts: AppOptions) {
     },
     onSimStatus: (connected) => {
       simConnected = connected;
+      droneLog.onSimStatus(connected);
     },
     faults: () => faults,
     mayWatch: incidents.mayWatch,
+    onPublish: droneLog.onPublish,
   });
 
   const video = new VideoController({

@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { freshnessOf } from '@cockpit/protocol';
 import { DronePanel, FreshLabel, LiveMap, useClock, useLiveDrones } from '../components/LivePicture';
-import { Closed, KEY, call } from '../api/incident';
+import { Closed, KEY, call, pastIncidents, rememberIncident } from '../api/incident';
 import { MarksPanel, MessagesPanel, UrgentBanner } from '../components/IncidentTools';
 import type { FeedItem } from '../components/IncidentTools';
 import { useTelemetryStore } from '../store/telemetry.store';
@@ -46,6 +46,7 @@ export function StartPage() {
   const navigate=useNavigate();
   const [name, setName]=useState('');
   const [ownerName, setOwnerName]=useState('');
+  const past=pastIncidents();
   const [busy, setBusy]=useState(false);
   const [error, setError]=useState('');
 
@@ -57,6 +58,7 @@ export function StartPage() {
     try {
       const res=await call<{ linkCode: string; key: string }>('', { name, ownerName });
       sessionStorage.setItem(KEY, res.key);
+      rememberIncident({ name, key: res.key, startedAt: Date.now() });
       sessionStorage.setItem(LINK, `${window.location.origin}/join/${res.linkCode}`);
       navigate('/incident');
     } catch (err) {
@@ -73,6 +75,10 @@ export function StartPage() {
         <button className="btn btn-primary" disabled={busy}>{busy ? 'Starting…' : 'Start incident'}</button>
       </form>
       {error && <div role="alert">{error}</div>}
+      {past.length > 0 && <h2>Incidents you started</h2>}
+      {past.map((i) => (
+        <Link key={i.key} to="/history" onClick={() => sessionStorage.setItem(KEY, i.key)}>{i.name}, {new Date(i.startedAt).toLocaleString()}</Link>
+      ))}
     </Box>
   );
 }
@@ -132,7 +138,7 @@ function myPlace(me: string) {
 /** incident page */
 export function IncidentPage() {
   const [closed, setClosed]=useState('');
-  if (closed) return <Box title={closed}><p>You no longer have live access.</p></Box>;
+  if (closed) return <Box title={closed}><p>You no longer have live access.</p>{sessionStorage.getItem(LINK) && <Link to="/history">Open the history</Link>}</Box>;
   return <LiveIncident onClosed={setClosed} />;
 }
 

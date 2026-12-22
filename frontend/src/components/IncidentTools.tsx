@@ -22,9 +22,10 @@ interface Message extends Base {
 interface Mark extends Base, MapMark {
   type: 'mark';
 }
-export type FeedItem=Message | Mark | (Base & { type: 'unmark'; id: string; label: string }) | (Base & { type: 'note'; text: string });
+export type FeedItem=Message | Mark | (Base & { type: 'unmark'; id: string; label: string }) | (Base & { type: 'note'; text: string })
+  | (Base & { type: 'move'; text: string });
 
-const KIND_NAMES: Record<string, string>={ incident: 'Where the incident is', 'no-go': 'No-go', meeting: 'Meeting point', other: 'Other' };
+export const KIND_NAMES: Record<string, string>={ incident: 'Where the incident is', 'no-go': 'No-go', meeting: 'Meeting point', other: 'Other' };
 const PHOTO_MAX=1280;/**longest side in pixels, small enough for weak network */
 const time=(at: number) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
@@ -47,7 +48,7 @@ async function shrink(file: File): Promise<string> {
   return canvas.toDataURL('image/jpeg', 0.75);
 }
 
-function Photo({ id }: { id: string }) {
+export function Photo({ id }: { id: string }) {
   const [url, setUrl]=useState('');
   const [failed, setFailed]=useState(false);
   useEffect(() => {
@@ -118,7 +119,7 @@ export function MessagesPanel({ feed, me, people }: { feed: FeedItem[]; me: stri
   }
 
   function line(f: FeedItem) {
-    if (f.type === 'note') return <span className="muted">{f.text}</span>;
+    if (f.type === 'note' || f.type === 'move') return <span className="muted">{f.text}</span>;
     if (f.type === 'mark') return <span><strong>{f.by}</strong> marked <button type="button" className="link-button" onClick={() => goTo(middle(f.points))}>{f.label}</button> ({KIND_NAMES[f.kind]})</span>;
     if (f.type === 'unmark') return <span><strong>{f.by}</strong> removed {f.label}</span>;
     return (

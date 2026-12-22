@@ -14,6 +14,7 @@ export interface SocketDeps {
   /** Set after construction so the controller can kick sockets through the hub. */
   faults?: () => FaultController | undefined;
   mayWatch: (key: unknown) => { incident: { id: string }; person: { id: string } } | null;/**checks an incident key */
+  onPublish: (msg: PublishMessage) => void;/**history listens here */
 }
 
 export interface SocketHub {
@@ -84,7 +85,10 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
   sim.on('connection', (socket) => {
     deps.onSimStatus(true);
     socket.on(SIM_EVENTS.PUBLISH, (msg: PublishMessage) => {
-      if (msg && typeof msg.topic === 'string') publish(msg);
+      if (msg && typeof msg.topic === 'string') {
+        deps.onPublish(msg);
+        publish(msg);
+      }
     });
     socket.on('disconnect', () => deps.onSimStatus(sim.sockets.size > 0));
   });

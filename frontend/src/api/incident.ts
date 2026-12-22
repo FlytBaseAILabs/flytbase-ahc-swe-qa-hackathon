@@ -18,6 +18,15 @@ export async function call<T>(path: string, body?: unknown): Promise<T> {
   return data as T;
 }
 
+const PAST='my-incidents';/**incidents I started, so I can open history later */
+export interface PastIncident {
+  name: string;
+  key: string;
+  startedAt: number;
+}
+export const pastIncidents=() => JSON.parse(localStorage.getItem(PAST) ?? '[]') as PastIncident[];
+export const rememberIncident=(i: PastIncident) => localStorage.setItem(PAST, JSON.stringify([i, ...pastIncidents()].slice(0, 20)));
+
 /** id made here, so sending the same thing twice is saved once */
 export const newId=() => `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 

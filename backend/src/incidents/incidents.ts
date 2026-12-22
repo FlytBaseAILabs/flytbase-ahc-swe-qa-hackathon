@@ -1,11 +1,11 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { DELAYED_MAX_MS } from '@cockpit/protocol';
 
-type EventType='incident_started' | 'participant_joined' | 'participant_left' | 'participant_disconnected' | 'participant_reconnected' | 'participant_moved' | 'incident_ended' | 'message_sent' | 'mark_added' | 'mark_removed';
+type EventType='incident_started' | 'participant_joined' | 'participant_left' | 'participant_disconnected' | 'participant_reconnected' | 'participant_moved' | 'incident_ended' | 'message_sent' | 'mark_added' | 'mark_removed' | 'drone_event' | 'drone_moved';
 
 interface IncidentEvent {
   seq: number;/**line number */
@@ -13,6 +13,7 @@ interface IncidentEvent {
   incidentId: string;
   type: EventType;
   data: Record<string, string>;
+  seal?: string;/**fingerprint of this line and the one before */
 }
 
 interface Place {
@@ -55,6 +56,9 @@ const secret=() => randomBytes(24).toString('base64url');/**random code, hard to
 const cleanName=(value: unknown) => (typeof value === 'string' ? value.trim().slice(0, 80) : '');/**trim and limit to 80 */
 const isNumber=(value: unknown, max: number): value is number => typeof value === 'number' && Math.abs(value) <= max;
 
+/** changing any saved line breaks its seal and all later ones */
+const sealOf=(before: string, e: IncidentEvent) => createHash('sha256').update(before + JSON.stringify({ ...e, seal: undefined })).digest('hex');
+
 /** metres between two places, good enough for short distances */
 function metres(a: Place, b: Place): number {
   const north=(a.latitude - b.latitude) * 111_320;
@@ -68,10 +72,12 @@ export function createIncidents(file: string, cutOff: (id: string) => void) {
   const keys=new Map<string, { incidentId: string; participantId: string }>();/**key tells who is asking */
   const attempts=new Map<string, string>();/**stops double join */
   let lastSeq=0;
+  let lastSeal='';
 
   /** update memory from one event */
   function apply(e: IncidentEvent) {
     lastSeq=e.seq;
+    lastSeal=e.seal ?? '';
     const d=e.data;
     if (e.type === 'incident_started') {
       incidents.set(e.incidentId, { id: e.incidentId, name: d.name, startedAt: e.at, endedAt: null, linkCode: d.linkCode, participants: [], events: [e], usedIds: new Set() });
@@ -106,6 +112,7 @@ export function createIncidents(file: string, cutOff: (id: string) => void) {
   /** save to file first, then update memory */
   function record(incidentId: string, type: EventType, data: Record<string, string>) {
     const e: IncidentEvent={ seq: lastSeq + 1, at: Date.now(), incidentId, type, data };
+    e.seal=sealOf(lastSeal, e);
     appendFileSync(file, JSON.stringify(e) + '\n');
     apply(e);
   }
@@ -125,7 +132,7 @@ export function createIncidents(file: string, cutOff: (id: string) => void) {
   }
 
   /** what one person may see of an event, null means nothing */
-  function show(incident: Incident, e: IncidentEvent, personId: string) {
+  function show(incident: Incident, e: IncidentEvent, personId: string, everything=false) {
     const d=e.data;
     const by=incident.participants.find((p) => p.id === d.participantId)?.name ?? '';
     const base={ seq: e.seq, at: e.at, by, byId: d.participantId ?? '' };
@@ -136,11 +143,34 @@ export function createIncidents(file: string, cutOff: (id: string) => void) {
     if (e.type === 'mark_removed') return { ...base, type: 'unmark' as const, id: d.id, label: d.label };
     if (e.type === 'message_sent') {
       const to=JSON.parse(d.to) as string[];
-      if (to.length > 0 && d.participantId !== personId && !to.includes(personId)) return null;/**private, not for this person */
+      if (!everything && to.length > 0 && d.participantId !== personId && !to.includes(personId)) return null;/**private, not for this person */
       const names=to.map((id) => incident.participants.find((p) => p.id === id)?.name ?? '');
       return { ...base, type: 'message' as const, id: d.id, text: d.text, to: names, urgent: d.urgent === 'yes', about: d.about, photo: d.photo === 'yes' };
     }
-    return null;
+    if (e.type === 'drone_event') return { ...base, type: 'note' as const, text: d.text };
+    if (!everything) return null;/**the rest is only for the history page */
+    if (e.type === 'incident_ended') return { ...base, type: 'note' as const, text: `${by} ended the incident` };
+    if (e.type === 'participant_disconnected') return { ...base, type: 'note' as const, text: `${by} lost connection` };
+    if (e.type === 'participant_reconnected') return { ...base, type: 'note' as const, text: `${by} is connected again` };
+    const place=`${Number(d.latitude).toFixed(5)}, ${Number(d.longitude).toFixed(5)}`;
+    return { ...base, type: 'move' as const, text: `${d.drone ?? by} at ${place}` };
+  }
+
+  /** reads the file again and checks every seal */
+  function recordIsIntact(): boolean {
+    let before='';
+    for (const line of readFileSync(file, 'utf8').split('\n')) {
+      if (!line) continue;
+      const e=JSON.parse(line) as IncidentEvent;
+      if (e.seal ? e.seal !== sealOf(before, e) : before !== '') return false;
+      before=e.seal ?? '';
+    }
+    return before === lastSeal;
+  }
+
+  /** write drone activity into every running incident */
+  function noteDrone(type: 'drone_event' | 'drone_moved', data: Record<string, string>) {
+    for (const i of incidents.values()) if (i.endedAt === null) record(i.id, type, data);
   }
 
   /** only a person inside a running incident passes */
@@ -264,10 +294,12 @@ export function createIncidents(file: string, cutOff: (id: string) => void) {
 
   /** photo of a message, only for people who may see that message */
   r.get('/photo/:id', (req, res) => {
-    const who=enter(req, res);
+    const known=whoIs(req.get('x-incident-key'));
+    const review=known !== null && known.incident.endedAt !== null && known.person.role === 'owner';/**owner looks back */
+    const who=review ? known : enter(req, res);
     if (!who) return;
     const e=who.incident.events.find((x) => x.type === 'message_sent' && x.data.id === req.params.id);
-    if (!e || e.data.photo !== 'yes' || !show(who.incident, e, who.person.id)) {
+    if (!e || e.data.photo !== 'yes' || !show(who.incident, e, who.person.id, review)) {
       res.status(404).json({ error: 'No such photo' });
       return;
     }
@@ -327,5 +359,27 @@ export function createIncidents(file: string, cutOff: (id: string) => void) {
     res.json({ ok: true });
   });
 
-  return { router: r, mayWatch };
+  /** full history, only for the owner and only after the end */
+  r.get('/history', (req, res) => {
+    const who=whoIs(req.get('x-incident-key'));
+    if (!who || who.person.role !== 'owner') {
+      res.status(403).json({ error: 'Only the owner can open the history' });
+      return;
+    }
+    const { incident, person }=who;
+    if (incident.endedAt === null) {
+      res.status(409).json({ error: 'The history opens after the incident ends' });
+      return;
+    }
+    res.json({
+      name: incident.name,
+      startedAt: incident.startedAt,
+      endedAt: incident.endedAt,
+      intact: recordIsIntact(),
+      people: incident.participants.map((p) => ({ id: p.id, name: p.name, role: p.role, joinedAt: p.joinedAt, leftAt: p.leftAt })),
+      lines: incident.events.map((e) => show(incident, e, person.id, true)).filter((x) => x !== null),
+    });
+  });
+
+  return { router: r, mayWatch, noteDrone };
 }
