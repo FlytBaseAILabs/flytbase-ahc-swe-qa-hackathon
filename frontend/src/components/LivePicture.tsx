@@ -13,12 +13,12 @@ const NOT_READINGS=['video', 'heartbeat'];/**not shown as readings */
 const LOW_BATTERY=25;
 
 /** connect to live drone data */
-export function useLiveDrones(): void {
+export function useLiveDrones(incidentKey: string): void {
   const devices=useTelemetryStore((s) => s.devices);
   const setDevices=useTelemetryStore((s) => s.setDevices);
 
   useEffect(() => {
-    socketClient.connect(config.apiUrl, config.orgId);
+    socketClient.connect(config.apiUrl, config.orgId, incidentKey);
     const unsubscribe=socketClient.subscribe(DEVICES_TOPIC, (payload) => {
       if (Array.isArray(payload)) setDevices(payload as DeviceInfo[]);
     });
@@ -31,13 +31,13 @@ export function useLiveDrones(): void {
       unsubscribe();
       socketClient.disconnect();
     };
-  }, [setDevices]);
+  }, [setDevices, incidentKey]);
 
   useDeviceSubscriptions(devices, config.orgId);
 }
 
 /** current time and connection, updated twice a second */
-function useClock() {
+export function useClock() {
   const [clock, setClock]=useState({ now: Date.now(), connected: false });
   useEffect(() => {
     const tick=() => setClock({ now: Date.now(), connected: socketClient.status === 'connected' });
@@ -49,7 +49,7 @@ function useClock() {
 }
 
 /** label that shows state and age */
-function FreshLabel({ state, ageMs }: { state: Freshness; ageMs: number | null }) {
+export function FreshLabel({ state, ageMs }: { state: Freshness; ageMs: number | null }) {
   const age=ageMs === null || state === 'live' ? '' : ` · ${Math.max(0, Math.round(ageMs / 1000))}s old`;
   return <span className={`fresh fresh-${state}`} data-freshness={state}>{state}{age}</span>;
 }

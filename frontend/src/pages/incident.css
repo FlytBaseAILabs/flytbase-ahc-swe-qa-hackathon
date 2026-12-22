@@ -4,6 +4,9 @@
 .incident-side { grid-column: 1; grid-row: 2; display: flex; flex-direction: column; gap: 10px; padding: 10px; overflow: auto; }
 .incident-map { grid-column: 2; grid-row: 2; position: relative; min-width: 0; min-height: 0; }
 .incident-warning { padding: 8px 16px; background: var(--error-container); color: var(--error-50); }
+.incident .video-tile { width: min(320px, 45%); }
+.video-old { position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 10px; background: #000c; color: var(--caution-30); font-weight: 600; }
+.incident-confirm { display: flex; align-items: center; gap: 8px; }
 .drone-button { width: 100%; text-align: left; color: var(--text-1); }
 
 .fresh { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
@@ -20,10 +23,30 @@
 .reading dt { color: var(--text-2); }
 .reading dd { margin: 0; font-variant-numeric: tabular-nums; }
 
+.link-button { background: none; border: 0; padding: 0; color: var(--primary-50); text-decoration: underline; text-align: left; }
+.feed { list-style: none; margin: 0 0 10px; padding: 0; max-height: 260px; overflow: auto; }
+.feed li { display: flex; gap: 8px; padding: 6px 0; border-top: 1px solid var(--outline-primary); }
+.feed time { color: var(--text-2); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; padding-top: 2px; }
+.feed .pill { margin-left: 6px; }
+.message-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.message-photo { max-width: 100%; max-height: 220px; border-radius: 6px; margin-top: 4px; }
+.composer { display: grid; gap: 8px; }
+.composer textarea, .composer select, .composer > input { font: inherit; font-size: 16px; padding: 8px; border-radius: 6px; border: 1px solid var(--outline-secondary); background: var(--bg-level-2); color: var(--text-1); min-width: 0; }
+.composer p { margin: 0; }
+.composer-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.chip { border: 1px solid var(--outline-secondary); background: transparent; color: var(--text-1); border-radius: 999px; padding: 6px 12px; font-size: 12px; cursor: pointer; }
+.chip.on { background: var(--primary-200); border-color: transparent; }
+.mark-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
+.mark-row .link-button { flex: 1; }
+.urgent { position: fixed; z-index: 60; top: 60px; left: 50%; transform: translateX(-50%); width: min(600px, 94vw); display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 16px; border-radius: 8px; background: #b3261e; color: #fff; font-size: 20px; }
+.urgent-pill, .mark-no-go { background: var(--error-container); color: var(--error-50); }
+
 /* phone: map first, details below */
 @media (max-width: 800px) {
   .incident { grid-template-columns: 1fr; grid-template-rows: auto 55vh auto; height: auto; }
   .incident-map { grid-column: 1; grid-row: 2; }
   .incident-side { grid-row: 3; overflow: visible; }
+  .incident-top { flex-wrap: wrap; }
+  .incident-map .map-view-toggle { left: auto; right: 12px; transform: none; }/**keep clear of video */
   .drone-button { padding: 14px 10px; }
 }

@@ -27,6 +27,24 @@ export interface RigAlert extends AlertPayload {
   deviceId: string;
 }
 
+/** person shown on the incident map */
+export interface MapPerson {
+  id: string;
+  name: string;
+  latitude: number;
+  longitude: number;
+  updatedAt: number;/**when the position was last true */
+  connected: boolean;
+}
+
+/** place or area marked on the map, points are [longitude, latitude] */
+export interface MapMark {
+  id: string;
+  kind: string;
+  label: string;
+  points: number[][];
+}
+
 export type TrackPoint = [lon: number, lat: number, asl: number];
 
 const MAX_ALERTS = 20;
@@ -41,8 +59,16 @@ export interface TelemetryState {
   updatedAt: Record<string, Record<string, number>>;/**when each reading was last true */
   track: Record<string, TrackPoint[]>;
   alerts: RigAlert[];
+  people: MapPerson[];
   /** Bumped by panTo(); the map flies to the device when it sees a new seq. */
   panRequest: { deviceId: string; seq: number } | null;
+  marks: MapMark[];
+  drawing: { area: boolean; points: number[][] } | null;/**new mark being drawn */
+  goRequest: { longitude: number; latitude: number; seq: number } | null;
+  setMarks: (marks: MapMark[]) => void;
+  setDrawing: (drawing: { area: boolean; points: number[][] } | null) => void;
+  goTo: (point: number[]) => void;/**move the map to a place */
+  setPeople: (people: MapPerson[]) => void;
   setDevices: (devices: DeviceInfo[]) => void;
   select: (deviceId: string) => void;
   panTo: (deviceId: string) => void;
@@ -60,6 +86,26 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
   updatedAt: {},
   track: {},
   alerts: [],
+  people: [],
+  marks: [],
+  drawing: null,
+  goRequest: null,
+
+  setMarks(marks) {
+    set({ marks });
+  },
+
+  setDrawing(drawing) {
+    set({ drawing });
+  },
+
+  goTo([longitude, latitude]) {
+    set({ goRequest: { longitude, latitude, seq: (get().goRequest?.seq ?? 0) + 1 } });
+  },
+
+  setPeople(people) {
+    set({ people });
+  },
 
   setDevices(devices) {
     const { selectedDeviceId: current, data, track, updatedAt } = get();
@@ -113,6 +159,6 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
   },
 
   reset() {
-    set({ devices: [], selectedDeviceId: null, data: {}, updatedAt: {}, track: {}, alerts: [], panRequest: null });
+    set({ devices: [], selectedDeviceId: null, data: {}, updatedAt: {}, track: {}, alerts: [], people: [], marks: [], drawing: null, goRequest: null, panRequest: null });
   },
 }));
