@@ -32,7 +32,8 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
     const f = faults();
     if (f?.shouldDrop(msg.topic)) return;
     if (!msg.topic.endsWith('/alerts')) deps.retained.set(msg.topic, msg.payload);
-    const emit = () => io.of('/').to(msg.topic).emit(msg.topic, msg.payload);
+    const at=Date.now();
+    const emit=() => io.of('/').to(msg.topic).emit(msg.topic, msg.payload, Date.now() - at);/**last value = age in ms */
     const delay = f?.delayFor() ?? 0;
     if (delay > 0) setTimeout(emit, delay);
     else emit();
@@ -48,7 +49,7 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
       if (typeof topic !== 'string') return;
       socket.join(topic);
       const last = deps.retained.get(topic);
-      if (last !== undefined) socket.emit(topic, last);
+      if (last !== undefined) socket.emit(topic, last.payload, Date.now() - last.at);/**old value keeps its real age */
     });
 
     socket.on(CLIENT_EVENTS.UNSUBSCRIBE, ({ topic }: { topic: string }) => {

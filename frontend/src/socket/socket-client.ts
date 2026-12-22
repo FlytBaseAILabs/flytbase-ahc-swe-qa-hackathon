@@ -3,7 +3,7 @@ import { CLIENT_EVENTS } from '@cockpit/protocol';
 
 export type SocketStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
 
-type Handler = (payload: unknown) => void;
+type Handler = (payload: unknown, ageMs?: number) => void;
 
 const SERVER_KICK_RETRY_MS = 1000;
 const REJECTED_RETRY_MS = 2000;
@@ -60,10 +60,10 @@ export class SocketClient {
 
     socket.io.on('reconnect_failed', () => this.setStatus('disconnected'));
 
-    socket.onAny((event: string, payload: unknown) => {
+    socket.onAny((event: string, payload: unknown, ageMs?: number) => {
       const set = this.handlers.get(event);
       if (!set) return;
-      for (const h of set) h(payload);
+      for (const h of set) ageMs === undefined ? h(payload) : h(payload, ageMs);
     });
   }
 

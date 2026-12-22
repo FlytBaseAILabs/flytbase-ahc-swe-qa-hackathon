@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import * as Cesium from 'cesium';
 import 'cesium/Build/Cesium/Widgets/widgets.css';
+import { freshnessOf } from '@cockpit/protocol';
 import type { DeviceInfo } from '@cockpit/protocol';
 import { config, type MapTerrain, type MapTiles } from '../config';
+import { socketClient } from '../socket/socket-client';
 import { useTelemetryStore, type TelemetryState } from '../store/telemetry.store';
 import { TESTIDS } from '../testids';
 
@@ -294,7 +296,10 @@ function syncEntities(
       });
     }
     entity.model!.uri = new Cesium.ConstantProperty(selected ? DRONE_MODEL.selected : DRONE_MODEL.unselected);
-    entity.label!.text = new Cesium.ConstantProperty(`${device.name} ${status}`.trim());
+    const fresh=freshnessOf({ updatedAt: state.updatedAt[device.id]?.global_position ?? null, now: Date.now(), connected: socketClient.status === 'connected' });
+    const old=fresh !== 'live';/**old position must not look live */
+    entity.label!.text = new Cesium.ConstantProperty(old ? `${device.name} (${fresh}, last known)` : `${device.name} ${status}`.trim());
+    entity.label!.fillColor = new Cesium.ConstantProperty(old ? Cesium.Color.ORANGE : Cesium.Color.WHITE);
 
     const track = state.track[device.id];
     if (track && track.length >= 2) {
@@ -364,7 +369,10 @@ export function CesiumMap() {
       panToDevice(viewer, state, lastPanSeq, ground);
     });
 
+    const timer=setInterval(() => syncEntities(viewer, useTelemetryStore.getState(), flownHome, ground), 1000);/**labels get old even when no data comes */
+
     return () => {
+      clearInterval(timer);
       unsubscribe();
       handler.destroy();
       viewerRef.current = null;

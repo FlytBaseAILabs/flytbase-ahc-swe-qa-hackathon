@@ -12,7 +12,7 @@ export function useDeviceSubscriptions(devices: DeviceInfo[], orgId: string): vo
     for (const d of devices) {
       const attrs: TelemetryAttribute[] = d.type === 'drone' ? DRONE_ATTRIBUTES : DOCK_ATTRIBUTES;
       for (const attr of attrs) {
-        unsubs.push(socketClient.subscribe(topic(orgId, d.id, attr), (payload) => applyPayload(d.id, attr, payload)));
+        unsubs.push(socketClient.subscribe(topic(orgId, d.id, attr), (payload, ageMs) => applyPayload(d.id, attr, payload, ageMs)));
       }
     }
     return () => {

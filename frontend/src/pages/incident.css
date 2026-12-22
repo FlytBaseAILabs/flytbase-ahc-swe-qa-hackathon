@@ -1,0 +1,29 @@
+.incident { height: 100%; display: grid; grid-template-columns: 340px 1fr; grid-template-rows: auto 1fr; }
+.incident-top { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--bg-level-1); border-bottom: 1px solid var(--outline-primary); }
+.incident-top h1 { flex: 1; margin: 0; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.incident-side { grid-column: 1; grid-row: 2; display: flex; flex-direction: column; gap: 10px; padding: 10px; overflow: auto; }
+.incident-map { grid-column: 2; grid-row: 2; position: relative; min-width: 0; min-height: 0; }
+.incident-warning { padding: 8px 16px; background: var(--error-container); color: var(--error-50); }
+.drone-button { width: 100%; text-align: left; color: var(--text-1); }
+
+.fresh { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+.fresh-live { background: var(--success-container); color: var(--success-50); }
+.fresh-delayed { background: var(--caution-container); color: var(--caution-30); }
+.fresh-stale { background: var(--warning-container); color: var(--warning-30); }
+.fresh-disconnected { background: var(--error-container); color: var(--error-50); }
+.fresh-unavailable { background: var(--surface-default); color: var(--text-2); }
+
+.reading { padding: 8px 0; border-top: 1px solid var(--outline-primary); }
+.reading-title { display: flex; justify-content: space-between; font-weight: 600; text-transform: capitalize; }
+.reading dl { margin: 4px 0 0; }
+.reading dl div { display: flex; justify-content: space-between; gap: 8px; }
+.reading dt { color: var(--text-2); }
+.reading dd { margin: 0; font-variant-numeric: tabular-nums; }
+
+/* phone: map first, details below */
+@media (max-width: 800px) {
+  .incident { grid-template-columns: 1fr; grid-template-rows: auto 55vh auto; height: auto; }
+  .incident-map { grid-column: 1; grid-row: 2; }
+  .incident-side { grid-row: 3; overflow: visible; }
+  .drone-button { padding: 14px 10px; }
+}
