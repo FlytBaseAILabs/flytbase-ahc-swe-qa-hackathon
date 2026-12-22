@@ -1,4 +1,4 @@
-.incident { height: 100%; display: grid; grid-template-columns: 340px 1fr; grid-template-rows: auto 1fr; }
+.incident { height: 100%; display: grid; grid-template-columns: 340px minmax(0, 1fr); grid-template-rows: auto 1fr; }
 .incident-top { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--bg-level-1); border-bottom: 1px solid var(--outline-primary); }
 .incident-top h1 { flex: 1; margin: 0; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .incident-side { grid-column: 1; grid-row: 2; display: flex; flex-direction: column; gap: 10px; padding: 10px; overflow: auto; }
@@ -49,7 +49,7 @@
 
 /* phone: map first, details below */
 @media (max-width: 800px) {
-  .incident { grid-template-columns: 1fr; grid-template-rows: auto 55vh auto; height: auto; }
+  .incident { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 55vh auto; height: auto; }
   .incident-map { grid-column: 1; grid-row: 2; }
   .incident-side { grid-row: 3; overflow: visible; }
   .incident-top { flex-wrap: wrap; }

@@ -393,6 +393,18 @@ function setView(viewer: Cesium.Viewer, view: MapView): void {
   });
 }
 
+/** what the map is showing right now, tests read this and compare with the simulator */
+function whatMapShows(viewer: Cesium.Viewer) {
+  const now=Cesium.JulianDate.now();
+  return viewer.entities.values.flatMap((e) => {
+    const at=e.position?.getValue(now);
+    if (!at || !e.label || String(e.id).startsWith('height')) return [];
+    const c=Cesium.Cartographic.fromCartesian(at);
+    const screen=viewer.scene.cartesianToCanvasCoordinates(at);
+    return [{ id: String(e.id), label: String(e.label.text?.getValue(now) ?? ''), latitude: Cesium.Math.toDegrees(c.latitude), longitude: Cesium.Math.toDegrees(c.longitude), x: screen?.x ?? null, y: screen?.y ?? null }];
+  });
+}
+
 export function CesiumMap() {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<Cesium.Viewer | null>(null);
@@ -405,6 +417,7 @@ export function CesiumMap() {
     const viewer = new Cesium.Viewer(container, viewerOptions());
     viewerRef.current = viewer;
     tuneScene(viewer);
+    Object.assign(window, { whatMapShows: () => whatMapShows(viewer) });
     void applyTerrain(viewer, config.mapTerrain);
     const ground = new Map<string, number>();
     const flownHome = { current: false };
