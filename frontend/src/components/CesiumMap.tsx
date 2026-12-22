@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import * as Cesium from 'cesium';
 import 'cesium/Build/Cesium/Widgets/widgets.css';
+import { freshnessOf } from '@cockpit/protocol';
 import type { DeviceInfo } from '@cockpit/protocol';
 import { config, type MapTerrain, type MapTiles } from '../config';
+import { socketClient } from '../socket/socket-client';
 import { useTelemetryStore, type TelemetryState } from '../store/telemetry.store';
 import { TESTIDS } from '../testids';
 
@@ -137,6 +139,8 @@ function tuneScene(viewer: Cesium.Viewer): void {
 const trackId = (id: string) => `track:${id}`;
 const heightLineId = (id: string) => `hline:${id}`;
 const heightLabelId = (id: string) => `hlabel:${id}`;
+const MARK_COLOR: Record<string, string>={ incident: '#ff7a1a', 'no-go': '#ff3b30', meeting: '#34c759', other: '#5ac8fa' };
+const personId=(id: string) => `person:${id}`;
 const DERIVED_PREFIXES = ['track:', 'hline:', 'hlabel:'];
 
 /** Device id an entity belongs to (strips track/height-line/height-label prefixes). */
@@ -294,7 +298,10 @@ function syncEntities(
       });
     }
     entity.model!.uri = new Cesium.ConstantProperty(selected ? DRONE_MODEL.selected : DRONE_MODEL.unselected);
-    entity.label!.text = new Cesium.ConstantProperty(`${device.name} ${status}`.trim());
+    const fresh=freshnessOf({ updatedAt: state.updatedAt[device.id]?.global_position ?? null, now: Date.now(), connected: socketClient.status === 'connected' });
+    const old=fresh !== 'live';/**old position must not look live */
+    entity.label!.text = new Cesium.ConstantProperty(old ? `${device.name} · ${fresh}` : `${device.name} ${status}`.trim());
+    entity.label!.fillColor = new Cesium.ConstantProperty(old ? Cesium.Color.ORANGE : Cesium.Color.WHITE);
 
     const track = state.track[device.id];
     if (track && track.length >= 2) {
@@ -307,7 +314,63 @@ function syncEntities(
     }
   }
 
+  /** people on the map */
+  const shown=new Set<string>();
+  for (const p of state.people) {
+    shown.add(personId(p.id));
+    const fresh=freshnessOf({ updatedAt: p.updatedAt, now: Date.now(), connected: p.connected && socketClient.status === 'connected' });
+    const color=fresh === 'live' ? Cesium.Color.LIME : Cesium.Color.ORANGE;
+    const entity=viewer.entities.getOrCreateEntity(personId(p.id));
+    entity.position=new Cesium.ConstantPositionProperty(Cesium.Cartesian3.fromDegrees(p.longitude, p.latitude, groundHeight(viewer, ground, personId(p.id), p.longitude, p.latitude)));
+    entity.point ??= new Cesium.PointGraphics({ pixelSize: 14, outlineColor: Cesium.Color.BLACK, outlineWidth: 2, disableDepthTestDistance: Number.POSITIVE_INFINITY });
+    entity.label ??= new Cesium.LabelGraphics({
+      font: '600 13px Inter, sans-serif',
+      outlineColor: Cesium.Color.BLACK,
+      outlineWidth: 3,
+      style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+      verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+      pixelOffset: new Cesium.Cartesian2(0, -12),
+      disableDepthTestDistance: Number.POSITIVE_INFINITY,
+    });
+    entity.point.color=new Cesium.ConstantProperty(color);
+    entity.label.fillColor=new Cesium.ConstantProperty(color);
+    entity.label.text=new Cesium.ConstantProperty(fresh === 'live' ? p.name : `${p.name} · ${fresh}`);
+  }
+
+  /** marks, and the one being drawn */
+  const drawn=state.drawing && state.drawing.points.length > 0 ? [{ id: 'new', kind: 'other', label: 'New mark', points: state.drawing.points }] : [];
+  for (const m of [...state.marks, ...drawn]) {
+    const color=Cesium.Color.fromCssColorString(MARK_COLOR[m.kind] ?? MARK_COLOR.other);
+    const lon=m.points.reduce((sum, p) => sum + p[0], 0) / m.points.length;
+    const lat=m.points.reduce((sum, p) => sum + p[1], 0) / m.points.length;
+    const id=`mark:${m.id}:${m.points.length}`;
+    shown.add(id);
+    if (viewer.entities.getById(id) && m.id !== 'new') continue;/**marks never change, only new or removed */
+    const entity=viewer.entities.getOrCreateEntity(id);
+    entity.position=new Cesium.ConstantPositionProperty(Cesium.Cartesian3.fromDegrees(lon, lat));
+    if (m.points.length >= 3) {
+      const ring=Cesium.Cartesian3.fromDegreesArray([...m.points, m.points[0]].flat());
+      entity.polygon=new Cesium.PolygonGraphics({ hierarchy: new Cesium.PolygonHierarchy(ring), material: color.withAlpha(0.3) });
+      entity.polyline=new Cesium.PolylineGraphics({ positions: ring, width: 3, material: color, clampToGround: true });
+    } else {
+      entity.polyline=m.points.length === 2 ? new Cesium.PolylineGraphics({ positions: Cesium.Cartesian3.fromDegreesArray(m.points.flat()), width: 3, material: color, clampToGround: true }) : undefined;
+      entity.point=new Cesium.PointGraphics({ pixelSize: 18, color, outlineColor: Cesium.Color.WHITE, outlineWidth: 3, heightReference: Cesium.HeightReference.CLAMP_TO_GROUND, disableDepthTestDistance: Number.POSITIVE_INFINITY });
+    }
+    entity.label=new Cesium.LabelGraphics({
+      text: m.label,
+      font: '700 14px Inter, sans-serif',
+      fillColor: Cesium.Color.WHITE,
+      showBackground: true,
+      backgroundColor: color.darken(0.5, new Cesium.Color()).withAlpha(0.9),
+      verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+      pixelOffset: new Cesium.Cartesian2(0, -16),
+      heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+      disableDepthTestDistance: Number.POSITIVE_INFINITY,
+    });
+  }
+
   for (const entity of viewer.entities.values.slice()) {
+    if (shown.has(String(entity.id))) continue;
     if (!byId.has(ownerId(String(entity.id)))) viewer.entities.remove(entity);
   }
 
@@ -330,6 +393,18 @@ function setView(viewer: Cesium.Viewer, view: MapView): void {
   });
 }
 
+/** what the map is showing right now, tests read this and compare with the simulator */
+function whatMapShows(viewer: Cesium.Viewer) {
+  const now=Cesium.JulianDate.now();
+  return viewer.entities.values.flatMap((e) => {
+    const at=e.position?.getValue(now);
+    if (!at || !e.label || String(e.id).startsWith('height')) return [];
+    const c=Cesium.Cartographic.fromCartesian(at);
+    const screen=viewer.scene.cartesianToCanvasCoordinates(at);
+    return [{ id: String(e.id), label: String(e.label.text?.getValue(now) ?? ''), latitude: Cesium.Math.toDegrees(c.latitude), longitude: Cesium.Math.toDegrees(c.longitude), x: screen?.x ?? null, y: screen?.y ?? null }];
+  });
+}
+
 export function CesiumMap() {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<Cesium.Viewer | null>(null);
@@ -342,13 +417,26 @@ export function CesiumMap() {
     const viewer = new Cesium.Viewer(container, viewerOptions());
     viewerRef.current = viewer;
     tuneScene(viewer);
+    Object.assign(window, { whatMapShows: () => whatMapShows(viewer) });
     void applyTerrain(viewer, config.mapTerrain);
     const ground = new Map<string, number>();
     const flownHome = { current: false };
     const lastPanSeq = { current: 0 };
+    let lastGo=useTelemetryStore.getState().goRequest?.seq ?? 0;
 
     const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
     handler.setInputAction((movement: Cesium.ScreenSpaceEventHandler.PositionedEvent) => {
+      /** while drawing, a click adds a point */
+      const { drawing, setDrawing }=useTelemetryStore.getState();
+      if (drawing) {
+        const ray=viewer.camera.getPickRay(movement.position);
+        const hit=(ray && viewer.scene.globe.pick(ray, viewer.scene)) ?? viewer.camera.pickEllipsoid(movement.position);
+        if (!hit) return;
+        const c=Cesium.Cartographic.fromCartesian(hit);
+        const point=[Cesium.Math.toDegrees(c.longitude), Cesium.Math.toDegrees(c.latitude)];
+        setDrawing({ ...drawing, points: drawing.area ? [...drawing.points, point] : [point] });
+        return;
+      }
       const picked = viewer.scene.pick(movement.position);
       const entityId = picked?.id instanceof Cesium.Entity ? String(picked.id.id) : null;
       if (!entityId) return;
@@ -362,9 +450,18 @@ export function CesiumMap() {
     const unsubscribe = useTelemetryStore.subscribe((state) => {
       syncEntities(viewer, state, flownHome, ground);
       panToDevice(viewer, state, lastPanSeq, ground);
+      const go=state.goRequest;
+      if (go && go.seq !== lastGo) {
+        lastGo=go.seq;
+        const height=Math.max(viewer.camera.positionCartographic.height, 600);
+        viewer.camera.flyTo({ destination: Cesium.Cartesian3.fromDegrees(go.longitude, go.latitude, height), duration: 0.8 });
+      }
     });
 
+    const timer=setInterval(() => syncEntities(viewer, useTelemetryStore.getState(), flownHome, ground), 1000);/**labels get old even when no data comes */
+
     return () => {
+      clearInterval(timer);
       unsubscribe();
       handler.destroy();
       viewerRef.current = null;

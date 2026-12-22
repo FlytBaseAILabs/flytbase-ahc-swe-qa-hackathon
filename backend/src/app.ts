@@ -8,6 +8,8 @@ import { controlRouter } from './control/router.js';
 import { FaultController } from './control/faults.js';
 import { SimClient } from './control/sim-client.js';
 import { VideoController } from './control/video.js';
+import { createDroneLog } from './incidents/drone-log.js';
+import { createIncidents } from './incidents/incidents.js';
 import { RetainedStore } from './socket/retained.js';
 import { attachSocket } from './socket/server.js';
 
@@ -20,6 +22,7 @@ export interface AppOptions {
   videoRtspInternal: string;
   videoWhepPublicUrl: string;
   videoSampleFiles: string[];
+  incidentFile?: string;/**where incident history is saved */
 }
 
 const publicDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
@@ -32,6 +35,9 @@ export function createApp(opts: AppOptions) {
   const startedAt = Date.now();
   let simConnected = false;
   let faults: FaultController | undefined;
+
+  const incidents=createIncidents(opts.incidentFile ?? join(publicDir, '..', 'data', 'incident-events.jsonl'), (id) => hub.cutOff(id));
+  const droneLog=createDroneLog(incidents.noteDrone);
 
   const hub = attachSocket(httpServer, {
     simSharedSecret: opts.simSharedSecret,
@@ -46,8 +52,11 @@ export function createApp(opts: AppOptions) {
     },
     onSimStatus: (connected) => {
       simConnected = connected;
+      droneLog.onSimStatus(connected);
     },
     faults: () => faults,
+    mayWatch: incidents.mayWatch,
+    onPublish: droneLog.onPublish,
   });
 
   const video = new VideoController({
@@ -67,7 +76,7 @@ export function createApp(opts: AppOptions) {
   });
 
   app.use(cors({ origin: opts.corsOrigin.includes('*') ? '*' : opts.corsOrigin }));
-  app.use(express.json());
+  app.use(express.json({ limit: '3mb' }));/**room for one photo */
   app.use((req, _res, next) => {
     if (req.method !== 'GET') console.log(`[backend] ${req.method} ${req.path} from ${req.ip} ua=${(req.get('user-agent') ?? '').slice(0, 40)} ref=${req.get('referer') ?? '-'}`);
     next();
@@ -92,6 +101,7 @@ export function createApp(opts: AppOptions) {
   });
 
   app.use('/api/control', controlRouter(sim, video, faults));
+  app.use('/api/incidents', incidents.router);
 
   app.get('/dashboard', (_req, res) => res.sendFile(join(publicDir, 'dashboard.html')));
   app.use('/dashboard', express.static(publicDir));

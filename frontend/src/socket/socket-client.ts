@@ -3,7 +3,7 @@ import { CLIENT_EVENTS } from '@cockpit/protocol';
 
 export type SocketStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
 
-type Handler = (payload: unknown) => void;
+type Handler = (payload: unknown, ageMs?: number) => void;
 
 const SERVER_KICK_RETRY_MS = 1000;
 const REJECTED_RETRY_MS = 2000;
@@ -15,11 +15,11 @@ export class SocketClient {
   private handlers = new Map<string, Set<Handler>>();
   private statusListeners = new Set<(s: SocketStatus) => void>();
 
-  connect(url: string, orgId: string): void {
+  connect(url: string, orgId: string, incidentKey?: string): void {
     if (this.socket) this.disconnect();
     this.setStatus('connecting');
     const socket = io(url, {
-      auth: { 'org-id': orgId },
+      auth: incidentKey ? { 'org-id': orgId, 'incident-key': incidentKey } : { 'org-id': orgId },
       reconnection: true,
       reconnectionDelay: 1000,
       reconnectionDelayMax: 5000,
@@ -60,10 +60,10 @@ export class SocketClient {
 
     socket.io.on('reconnect_failed', () => this.setStatus('disconnected'));
 
-    socket.onAny((event: string, payload: unknown) => {
+    socket.onAny((event: string, payload: unknown, ageMs?: number) => {
       const set = this.handlers.get(event);
       if (!set) return;
-      for (const h of set) h(payload);
+      for (const h of set) ageMs === undefined ? h(payload) : h(payload, ageMs);
     });
   }
 
