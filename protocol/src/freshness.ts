@@ -2,7 +2,7 @@ export type Freshness = 'live' | 'delayed' | 'stale' | 'disconnected' | 'unavail
 
 
 export const LIVE_MAX_MS = 3_000;/**live */
-export const DELAYED_MAX_MS = 10_000;/**delayed*/
+export const DELAYED_MAX_MS = 10_000;/**delayed */
 
 export interface FreshnessInput {
     updatedAt: number | null;/**information or null */
