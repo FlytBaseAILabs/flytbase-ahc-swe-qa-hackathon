@@ -75,6 +75,7 @@ export function createApp(opts: AppOptions) {
         devices,
         telemetry,
         simulator: simConnected ? 'connected' : 'disconnected',
+        ...incidentStore.communication(incidentId, token),
       };
     },
     onCommand: async (cmd: Command): Promise<CommandAck> => {

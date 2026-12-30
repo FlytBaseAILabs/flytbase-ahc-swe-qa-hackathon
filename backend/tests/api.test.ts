@@ -91,6 +91,57 @@ describe('http', () => {
     expect(located.body.incident.participants.find((p: { id: string }) => p.id === joined.body.participant.id).location)
       .toEqual(expect.objectContaining({ latitude: 18.5204, longitude: 73.8567 }));
 
+    const marker = await request(app.app)
+      .post(`/api/incidents/${createdA.body.incident.id}/markers`)
+      .set('Authorization', `Bearer ${participantToken}`)
+      .send({ kind: 'point', label: 'Tank 2', latitude: 18.5204, longitude: 73.8567 });
+    expect(marker.status).toBe(201);
+    expect(marker.body.marker.status).toBe('active');
+
+    const superseding = await request(app.app)
+      .post(`/api/incidents/${createdA.body.incident.id}/markers`)
+      .set('Authorization', `Bearer ${participantToken}`)
+      .send({
+        kind: 'point',
+        label: 'Tank 2 - moved',
+        latitude: 18.521,
+        longitude: 73.857,
+        supersedesId: marker.body.marker.id,
+      });
+    expect(superseding.status).toBe(201);
+
+    const snapshotWithContext = await request(app.app)
+      .get(`/api/incidents/${createdA.body.incident.id}/snapshot`)
+      .set('Authorization', `Bearer ${participantToken}`);
+    expect(snapshotWithContext.status).toBe(200);
+    expect(snapshotWithContext.body.markers).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: marker.body.marker.id, status: 'superseded' }),
+      expect.objectContaining({ label: 'Tank 2 - moved', status: 'active' }),
+    ]));
+
+    const message = await request(app.app)
+      .post(`/api/incidents/${createdA.body.incident.id}/messages`)
+      .set('Authorization', `Bearer ${participantToken}`)
+      .send({ body: 'All crews pull back', scope: 'broadcast', highVisibility: true });
+    expect(message.status).toBe(201);
+
+    const ack = await request(app.app)
+      .post(`/api/incidents/${createdA.body.incident.id}/messages/${message.body.message.id}/acknowledge`)
+      .set('Authorization', `Bearer ${participantToken}`);
+    expect(ack.status).toBe(200);
+    expect(ack.body.acknowledgement.participantId).toBe(joined.body.participant.id);
+
+    const observation = await request(app.app)
+      .post(`/api/incidents/${createdA.body.incident.id}/observations`)
+      .set('Authorization', `Bearer ${participantToken}`)
+      .send({
+        text: 'Cylinder venting behind building C',
+        latitude: 18.5204,
+        longitude: 73.8567,
+        markerId: superseding.body.marker.id,
+      });
+    expect(observation.status).toBe(201);
+
     const wrongIncident = await request(app.app)
       .get(`/api/incidents/${createdB.body.incident.id}/snapshot`)
       .set('Authorization', `Bearer ${participantToken}`);

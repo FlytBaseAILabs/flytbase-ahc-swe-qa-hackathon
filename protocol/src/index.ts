@@ -275,12 +275,27 @@ export interface IncidentJoinResponse {
 export interface IncidentHistory {
   incident: Incident;
   events: IncidentEvent[];
+  markers?: IncidentMarker[];
+  messages?: IncidentMessage[];
+  observations?: IncidentObservation[];
 }
 
 export interface IncidentEvent {
   sequence: number;
   incidentId: string;
-  type: 'incident.created' | 'participant.joined' | 'participant.connection' | 'participant.left' | 'incident.closed';
+  type:
+    | 'incident.created'
+    | 'participant.joined'
+    | 'participant.connection'
+    | 'participant.left'
+    | 'incident.closed'
+    | 'marker.created'
+    | 'marker.updated'
+    | 'marker.superseded'
+    | 'marker.closed'
+    | 'message.created'
+    | 'message.acknowledged'
+    | 'observation.created';
   serverTimestamp: string;
   payload: unknown;
 }
@@ -291,6 +306,89 @@ export interface IncidentSocketSnapshot {
   devices: DeviceInfo[];
   telemetry: IncidentTelemetrySnapshot[];
   simulator: 'connected' | 'disconnected';
+  markers: IncidentMarker[];
+  messages: IncidentMessage[];
+  observations: IncidentObservation[];
+}
+
+export type MapMarkerStatus = 'active' | 'superseded' | 'closed';
+export interface IncidentMarker {
+  id: string;
+  kind: 'point' | 'area';
+  label: string;
+  status: MapMarkerStatus;
+  latitude: number;
+  longitude: number;
+  radiusMeters?: number;
+  area?: Array<{ latitude: number; longitude: number }>;
+  supersedesId?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  serverTimestamp: string;
+}
+
+export type MessageScope = 'broadcast' | 'group' | 'direct';
+export interface IncidentMessage {
+  id: string;
+  body: string;
+  scope: MessageScope;
+  recipientIds: string[];
+  groupName?: string;
+  senderId: string;
+  senderName: string;
+  contextMarkerId?: string;
+  createdAt: string;
+  acknowledgedBy: Array<{ participantId: string; participantName: string; acknowledgedAt: string }>;
+  highVisibility: boolean;
+}
+
+export interface IncidentObservation {
+  id: string;
+  text: string;
+  latitude: number;
+  longitude: number;
+  photoDataUrl?: string;
+  photoName?: string;
+  authorId: string;
+  authorName: string;
+  markerId?: string;
+  createdAt: string;
+  serverTimestamp: string;
+}
+
+export interface IncidentCommunicationSnapshot {
+  markers: IncidentMarker[];
+  messages: IncidentMessage[];
+  observations: IncidentObservation[];
+}
+
+export interface IncidentMarkerRequest {
+  kind: 'point' | 'area';
+  label: string;
+  latitude?: number;
+  longitude?: number;
+  radiusMeters?: number;
+  area?: Array<{ latitude: number; longitude: number }>;
+  supersedesId?: string;
+}
+
+export interface IncidentMessageRequest {
+  body: string;
+  scope: MessageScope;
+  recipientIds?: string[];
+  groupName?: string;
+  contextMarkerId?: string;
+  highVisibility?: boolean;
+}
+
+export interface IncidentObservationRequest {
+  text: string;
+  latitude: number;
+  longitude: number;
+  photoDataUrl?: string;
+  photoName?: string;
+  markerId?: string;
 }
 
 export type FreshnessState = 'live' | 'delayed' | 'stale' | 'disconnected' | 'unavailable';
@@ -324,4 +422,8 @@ export const INCIDENT_EVENTS = {
   CLOSED: 'IncidentClosed',
   DEVICES: 'IncidentDevices',
   TELEMETRY: 'IncidentTelemetry',
+  MARKER: 'IncidentMarker',
+  MESSAGE: 'IncidentMessage',
+  ACKNOWLEDGED: 'IncidentAcknowledged',
+  OBSERVATION: 'IncidentObservation',
 } as const;

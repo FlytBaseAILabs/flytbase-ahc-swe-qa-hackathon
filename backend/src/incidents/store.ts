@@ -5,6 +5,9 @@ import type {
   Incident,
   IncidentEvent,
   IncidentParticipant,
+  IncidentMarker,
+  IncidentMessage,
+  IncidentObservation,
 } from '@cockpit/protocol';
 
 interface StoredIncident extends Incident {
@@ -159,6 +162,245 @@ export class IncidentStore {
       eventSequence: this.sequences.get(incidentId) ?? 0,
     };
   }
+
+  communication(incidentId: string, token: string) {
+    this.requireIncidentToken(incidentId, token);
+    const markers = new Map<string, IncidentMarker>();
+    const messages = new Map<string, IncidentMessage>();
+    const observations = new Map<string, IncidentObservation>();
+    for (const event of this.events(incidentId)) {
+      const payload = event.payload as Record<string, unknown>;
+      if (event.type === 'marker.created' || event.type === 'marker.updated') {
+        const marker = payload.marker as IncidentMarker;
+        markers.set(marker.id, marker);
+      } else if (event.type === 'marker.superseded' || event.type === 'marker.closed') {
+        const id = payload.markerId as string;
+        const marker = markers.get(id);
+        if (marker) {
+          markers.set(id, {
+            ...marker,
+            status: event.type === 'marker.superseded' ? 'superseded' : 'closed',
+            updatedAt: event.serverTimestamp,
+          });
+        }
+      } else if (event.type === 'message.created') {
+        const message = payload.message as IncidentMessage;
+        messages.set(message.id, message);
+      } else if (event.type === 'message.acknowledged') {
+        const message = messages.get(payload.messageId as string);
+        if (message) {
+          const acknowledgement = payload.acknowledgement as IncidentMessage['acknowledgedBy'][number];
+          message.acknowledgedBy = [
+            ...message.acknowledgedBy.filter((item) => item.participantId !== acknowledgement.participantId),
+            acknowledgement,
+          ];
+          messages.set(message.id, message);
+        }
+      } else if (event.type === 'observation.created') {
+        const observation = payload.observation as IncidentObservation;
+        observations.set(observation.id, observation);
+      }
+    }
+    return {
+      markers: [...markers.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
+      messages: [...messages.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
+      observations: [...observations.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
+    };
+  }
+
+  createMarker(incidentId: string, token: string, body: {
+    kind: 'point' | 'area';
+    label: string;
+    latitude?: number;
+    longitude?: number;
+    radiusMeters?: number;
+    area?: Array<{ latitude: number; longitude: number }>;
+    supersedesId?: string;
+  }) {
+    const incident = this.requireActive(incidentId);
+    const access = this.requireParticipantAccess(incidentId, token);
+    const label = body.label?.trim();
+    if (!label || label.length > 120) throw Object.assign(new Error('marker label is required and must be 120 characters or fewer'), { status: 400 });
+    if (body.kind === 'point') {
+      if (!Number.isFinite(body.latitude) || !Number.isFinite(body.longitude)) {
+        throw Object.assign(new Error('point markers require latitude and longitude'), { status: 400 });
+      }
+      if (body.supersedesId) this.supersedeMarker(incidentId, body.supersedesId, token);
+    } else {
+      if (!Array.isArray(body.area) || body.area.length < 3) {
+        throw Object.assign(new Error('area markers require at least three coordinates'), { status: 400 });
+      }
+      for (const point of body.area) {
+        if (!Number.isFinite(point.latitude) || !Number.isFinite(point.longitude)) {
+          throw Object.assign(new Error('invalid area coordinate'), { status: 400 });
+        }
+      }
+      if (body.supersedesId) this.supersedeMarker(incidentId, body.supersedesId, token);
+    }
+    const now = new Date().toISOString();
+    const marker: IncidentMarker = {
+      id: randomUUID(),
+      kind: body.kind,
+      label,
+      status: 'active',
+      latitude: body.kind === 'point' ? body.latitude! : body.area![0].latitude,
+      longitude: body.kind === 'point' ? body.longitude! : body.area![0].longitude,
+      radiusMeters: body.kind === 'point' ? body.radiusMeters : undefined,
+      area: body.kind === 'area' ? body.area : undefined,
+      supersedesId: body.supersedesId,
+      createdBy: access.participantId,
+      createdAt: now,
+      updatedAt: now,
+      serverTimestamp: now,
+    };
+    this.append(incidentId, 'marker.created', { marker });
+    return marker;
+  }
+
+  supersedeMarker(incidentId: string, markerId: string, token: string) {
+    const incident = this.requireActive(incidentId);
+    const access = this.requireParticipantAccess(incidentId, token);
+    const marker = this.communication(incidentId, token).markers.find((item) => item.id === markerId);
+    if (!marker) throw Object.assign(new Error('marker not found'), { status: 404 });
+    if (marker.status !== 'active') return marker;
+    const now = new Date().toISOString();
+    const updated = { ...marker, status: 'superseded' as const, updatedAt: now };
+    this.append(incidentId, 'marker.superseded', { markerId, actorId: access.participantId });
+    return updated;
+  }
+
+  closeMarker(incidentId: string, markerId: string, token: string) {
+    this.requireActive(incidentId);
+    const access = this.requireParticipantAccess(incidentId, token);
+    const marker = this.communication(incidentId, token).markers.find((item) => item.id === markerId);
+    if (!marker) throw Object.assign(new Error('marker not found'), { status: 404 });
+    const now = new Date().toISOString();
+    const updated = { ...marker, status: 'closed' as const, updatedAt: now };
+    this.append(incidentId, 'marker.closed', { markerId, actorId: access.participantId });
+    return updated;
+  }
+
+  createMessage(incidentId: string, token: string, body: {
+    body: string;
+    scope: 'broadcast' | 'group' | 'direct';
+    recipientIds?: string[];
+    groupName?: string;
+    contextMarkerId?: string;
+    highVisibility?: boolean;
+  }) {
+    const incident = this.requireActive(incidentId);
+    const access = this.requireParticipantAccess(incidentId, token);
+    const text = body.body?.trim();
+    if (!text || text.length > 500) throw Object.assign(new Error('message is required and must be 500 characters or fewer'), { status: 400 });
+    const sender = incident.participants.find((participant) => participant.id === access.participantId);
+    if (!sender) throw Object.assign(new Error('participant not found'), { status: 403 });
+    if (body.scope === 'direct' && (!body.recipientIds || body.recipientIds.length !== 1)) {
+      throw Object.assign(new Error('direct messages require exactly one recipient'), { status: 400 });
+    }
+    if (body.scope === 'group' && (!body.recipientIds || body.recipientIds.length === 0)) {
+      throw Object.assign(new Error('group messages require at least one recipient'), { status: 400 });
+    }
+    const recipientIds = body.scope === 'broadcast' ? [] : [...new Set(body.recipientIds ?? [])];
+    if (recipientIds.some((id) => !incident.participants.some((participant) => participant.id === id))) {
+      throw Object.assign(new Error('recipient is not in this incident'), { status: 400 });
+    }
+    const now = new Date().toISOString();
+    const message: IncidentMessage = {
+      id: randomUUID(),
+      body: text,
+      scope: body.scope,
+      recipientIds,
+      groupName: body.groupName?.trim().slice(0, 80),
+      senderId: sender.id,
+      senderName: sender.name,
+      contextMarkerId: body.contextMarkerId,
+      createdAt: now,
+      acknowledgedBy: [],
+      highVisibility: body.highVisibility === true,
+    };
+    this.append(incidentId, 'message.created', { message });
+    return message;
+  }
+
+  acknowledgeMessage(incidentId: string, messageId: string, token: string) {
+    this.requireActive(incidentId);
+    const access = this.requireParticipantAccess(incidentId, token);
+    const message = this.communication(incidentId, token).messages.find((item) => item.id === messageId);
+    if (!message) throw Object.assign(new Error('message not found'), { status: 404 });
+    if (message.scope === 'direct' && !message.recipientIds.includes(access.participantId)) {
+      throw Object.assign(new Error('message is not addressed to this participant'), { status: 403 });
+    }
+    if (message.scope === 'group' && !message.recipientIds.includes(access.participantId)) {
+      throw Object.assign(new Error('message is not addressed to this participant'), { status: 403 });
+    }
+    const participant = this.requireIncident(incidentId).participants.find((item) => item.id === access.participantId);
+    if (!participant) throw Object.assign(new Error('participant not found'), { status: 403 });
+    const acknowledgement = {
+      participantId: participant.id,
+      participantName: participant.name,
+      acknowledgedAt: new Date().toISOString(),
+    };
+    this.append(incidentId, 'message.acknowledged', { messageId, acknowledgement });
+    return acknowledgement;
+  }
+
+  createObservation(incidentId: string, token: string, body: {
+    text: string;
+    latitude: number;
+    longitude: number;
+    photoDataUrl?: string;
+    photoName?: string;
+    markerId?: string;
+  }) {
+    const incident = this.requireActive(incidentId);
+    const access = this.requireParticipantAccess(incidentId, token);
+    const text = body.text?.trim();
+    if (!text || text.length > 500) throw Object.assign(new Error('observation is required and must be 500 characters or fewer'), { status: 400 });
+    if (!Number.isFinite(body.latitude) || !Number.isFinite(body.longitude)) {
+      throw Object.assign(new Error('valid coordinates are required'), { status: 400 });
+    }
+    if (body.photoDataUrl) {
+      if (!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(body.photoDataUrl)) {
+        throw Object.assign(new Error('photo must be PNG, JPEG, or WebP data'), { status: 400 });
+      }
+      if (body.photoDataUrl.length > 1_500_000) throw Object.assign(new Error('photo is too large'), { status: 413 });
+    }
+    if (body.markerId && !this.communication(incidentId, token).markers.some((marker) => marker.id === body.markerId)) {
+      throw Object.assign(new Error('context marker not found'), { status: 400 });
+    }
+    const author = incident.participants.find((participant) => participant.id === access.participantId);
+    if (!author) throw Object.assign(new Error('participant not found'), { status: 403 });
+    const now = new Date().toISOString();
+    const observation: IncidentObservation = {
+      id: randomUUID(),
+      text,
+      latitude: body.latitude,
+      longitude: body.longitude,
+      photoDataUrl: body.photoDataUrl,
+      photoName: body.photoName?.slice(0, 120),
+      authorId: author.id,
+      authorName: author.name,
+      markerId: body.markerId,
+      createdAt: now,
+      serverTimestamp: now,
+    };
+    this.append(incidentId, 'observation.created', { observation });
+    return observation;
+  }
+
+  private requireIncidentToken(incidentId: string, token: string) {
+    const incident = this.requireIncident(incidentId);
+    if (!this.authenticateWithToken(incident, token)) {
+      throw Object.assign(new Error('incident access required'), { status: 403 });
+    }
+  }
+
+  private requireParticipantAccess(incidentId: string, token: string) {
+    const access = this.authenticate(incidentId, token);
+    if (access.kind === 'invite') throw Object.assign(new Error('participant access required'), { status: 403 });
+    return access;
+  }
+
 
   updateLocation(incidentId: string, participantId: string, participantToken: string, latitude: number, longitude: number) {
     const incident = this.requireActive(incidentId);

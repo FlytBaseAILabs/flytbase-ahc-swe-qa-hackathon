@@ -18,6 +18,9 @@ export interface SocketDeps {
     devices: import('@cockpit/protocol').DeviceInfo[];
     telemetry: import('@cockpit/protocol').IncidentTelemetrySnapshot[];
     simulator: 'connected' | 'disconnected';
+    markers: import('@cockpit/protocol').IncidentMarker[];
+    messages: import('@cockpit/protocol').IncidentMessage[];
+    observations: import('@cockpit/protocol').IncidentObservation[];
   }>;
   onCommand: (cmd: Command) => Promise<CommandAck>;
   onSimStatus: (connected: boolean) => void;
@@ -100,6 +103,9 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
                 devices: [],
                 telemetry: [],
                 simulator: 'disconnected' as const,
+                markers: [],
+                messages: [],
+                observations: [],
               };
           socket.emit(INCIDENT_EVENTS.SNAPSHOT, snapshot);
           socket.emit(INCIDENT_EVENTS.DEVICES, snapshot.devices);
