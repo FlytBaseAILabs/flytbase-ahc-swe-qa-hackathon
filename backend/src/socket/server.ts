@@ -4,11 +4,14 @@ import { CLIENT_EVENTS, SIM_EVENTS } from '@cockpit/protocol';
 import type { Command, CommandAck, PublishMessage } from '@cockpit/protocol';
 import type { RetainedStore } from './retained.js';
 import type { FaultController } from '../control/faults.js';
+import { INCIDENT_EVENTS } from '@cockpit/protocol';
+import type { IncidentStore } from '../incidents/store.js';
 
 export interface SocketDeps {
   simSharedSecret: string;
   corsOrigin: string[];
   retained: RetainedStore;
+  incidentStore: IncidentStore;
   onCommand: (cmd: Command) => Promise<CommandAck>;
   onSimStatus: (connected: boolean) => void;
   /** Set after construction so the controller can kick sockets through the hub. */
@@ -38,25 +41,66 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
     else emit();
   };
 
-  io.of('/').use((_socket, next) => {
+  io.of('/').use((socket, next) => {
     if (faults()?.socketRefused()) return next(new Error('unavailable'));
+    const incidentId = socket.handshake.auth?.incidentId;
+    const participantToken = socket.handshake.auth?.participantToken;
+    if (incidentId || participantToken) {
+      if (typeof incidentId !== 'string' || typeof participantToken !== 'string') {
+        return next(new Error('invalid incident access'));
+      }
+      try {
+        const access = deps.incidentStore.authenticate(incidentId, participantToken);
+        socket.data.incidentId = incidentId;
+        socket.data.incidentAccess = access;
+        if (access.kind !== 'invite') socket.data.participantId = access.participantId;
+      } catch {
+        return next(new Error('invalid incident access'));
+      }
+    }
     next();
   });
 
   io.of('/').on('connection', (socket) => {
+    const incidentId = socket.data.incidentId as string | undefined;
+    if (incidentId) {
+      const participantId = socket.data.participantId as string | undefined;
+      if (participantId) {
+        deps.incidentStore.markConnected(incidentId, participantId);
+        io.in(`incident:${incidentId}`).emit(INCIDENT_EVENTS.PARTICIPANTS, deps.incidentStore.get(incidentId));
+      }
+      socket.on(INCIDENT_EVENTS.SUBSCRIBE, () => {
+        const snapshot = deps.incidentStore.getSnapshot(incidentId, socket.handshake.auth.participantToken);
+        socket.join(`incident:${incidentId}`);
+        socket.emit(INCIDENT_EVENTS.SNAPSHOT, snapshot);
+      });
+      socket.on(INCIDENT_EVENTS.UNSUBSCRIBE, () => {
+        socket.leave(`incident:${incidentId}`);
+      });
+      socket.on('disconnect', () => {
+        if (participantId) {
+          deps.incidentStore.markDisconnected(incidentId, participantId);
+          io.in(`incident:${incidentId}`).emit(INCIDENT_EVENTS.PARTICIPANTS, deps.incidentStore.get(incidentId));
+        }
+      });
+    }
+
     socket.on(CLIENT_EVENTS.SUBSCRIBE, ({ topic }: { topic: string }) => {
       if (typeof topic !== 'string') return;
+      if (socket.data.incidentId) return;
       socket.join(topic);
       const last = deps.retained.get(topic);
       if (last !== undefined) socket.emit(topic, last);
     });
 
     socket.on(CLIENT_EVENTS.UNSUBSCRIBE, ({ topic }: { topic: string }) => {
+      if (socket.data.incidentId) return;
       if (typeof topic === 'string') socket.leave(topic);
     });
 
     socket.on(CLIENT_EVENTS.COMMAND, async (cmd: Command, ack?: (a: CommandAck) => void) => {
       const reply = (a: CommandAck) => ack?.(a);
+      if (socket.data.incidentId) return reply({ ok: false, error: 'guest connections cannot control drones' });
       if (!cmd || typeof cmd.deviceId !== 'string' || typeof cmd.type !== 'string') {
         return reply({ ok: false, error: 'invalid command' });
       }

@@ -217,3 +217,78 @@ export interface ActiveFault {
   until: number | null;
   value?: number;
 }
+
+export type IncidentStatus = 'active' | 'closed';
+export type ParticipantJoinState = 'joined' | 'left';
+export type ParticipantConnection = 'connected' | 'disconnected';
+
+export interface IncidentParticipant {
+  id: string;
+  name: string;
+  role: string;
+  joinedAt: string;
+  leftAt: string | null;
+  joinState: ParticipantJoinState;
+  connection: ParticipantConnection;
+}
+
+export interface Incident {
+  id: string;
+  title: string;
+  status: IncidentStatus;
+  createdAt: string;
+  endedAt: string | null;
+  ownerParticipantId: string;
+  participants: IncidentParticipant[];
+}
+
+export interface IncidentCreateRequest {
+  title?: string;
+  ownerName?: string;
+  ownerRole?: string;
+}
+
+export interface IncidentCreateResponse {
+  incident: Incident;
+  inviteToken: string;
+  ownerToken: string;
+  invitePath: string;
+}
+
+export interface IncidentJoinRequest {
+  inviteToken: string;
+  name: string;
+  role?: string;
+}
+
+export interface IncidentJoinResponse {
+  incident: Incident;
+  participant: IncidentParticipant;
+  participantToken: string;
+}
+
+export interface IncidentHistory {
+  incident: Incident;
+  events: IncidentEvent[];
+}
+
+export interface IncidentEvent {
+  sequence: number;
+  incidentId: string;
+  type: 'incident.created' | 'participant.joined' | 'participant.connection' | 'participant.left' | 'incident.closed';
+  serverTimestamp: string;
+  payload: unknown;
+}
+
+export interface IncidentSocketSnapshot {
+  incident: Incident;
+  eventSequence: number;
+}
+
+export const INCIDENT_EVENTS = {
+  SUBSCRIBE: 'IncidentSubscribe',
+  UNSUBSCRIBE: 'IncidentUnsubscribe',
+  SNAPSHOT: 'IncidentSnapshot',
+  PARTICIPANTS: 'IncidentParticipants',
+  CLOSED: 'IncidentClosed',
+} as const;

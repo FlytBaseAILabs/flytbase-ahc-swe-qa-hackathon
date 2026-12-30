@@ -1,4 +1,5 @@
 import { Suspense, lazy, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { DEVICES_TOPIC } from '@cockpit/protocol';
 import type { DeviceInfo } from '@cockpit/protocol';
 import { apiFetch } from '../api/client';
@@ -15,6 +16,7 @@ import { VideoTile } from '../components/VideoTile';
 const CesiumMap = lazy(() => import('../components/CesiumMap').then((m) => ({ default: m.CesiumMap })));
 
 export function CockpitPage() {
+  const navigate = useNavigate();
   const devices = useTelemetryStore((s) => s.devices);
   const setDevices = useTelemetryStore((s) => s.setDevices);
 
@@ -41,6 +43,21 @@ export function CockpitPage() {
       <header className="cockpit-top">
         <div className="brand">FlytBase Cockpit</div>
         <div className="top-right">
+          <button
+            className="btn-small"
+            data-testid="start-incident"
+            onClick={async () => {
+              const created = await apiFetch<import('@cockpit/protocol').IncidentCreateResponse>('/api/incidents', {
+                method: 'POST',
+                body: { title: 'Live Incident', ownerName: 'Incident Owner', ownerRole: 'Owner' },
+              });
+              sessionStorage.setItem(`incident-owner-token:${created.incident.id}`, created.ownerToken);
+              sessionStorage.setItem(`incident-invite-token:${created.incident.id}`, created.inviteToken);
+              navigate(`/incident/${created.incident.id}`);
+            }}
+          >
+            Start incident
+          </button>
           <SocketBadge />
           <a className="dashboard-link" href={`${config.apiUrl}/dashboard`} target="_blank" rel="noreferrer">
             Control panel →

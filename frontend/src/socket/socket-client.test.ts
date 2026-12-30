@@ -50,6 +50,17 @@ describe('SocketClient', () => {
     expect(client.status).toBe('connecting');
   });
 
+  it('connects incident clients with incident-scoped credentials', () => {
+    const client = new SocketClient();
+    client.connect('http://x', '', {
+      incidentId: 'incident-a',
+      participantToken: 'participant-token',
+    });
+    expect(ioMock).toHaveBeenCalledWith('http://x', expect.objectContaining({
+      auth: { incidentId: 'incident-a', participantToken: 'participant-token' },
+    }));
+  });
+
   it('ref-counts Subscribe/Unsubscribe per topic and dispatches payloads', () => {
     const client = new SocketClient();
     client.connect('http://x', 'org');

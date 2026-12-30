@@ -10,6 +10,8 @@ import { SimClient } from './control/sim-client.js';
 import { VideoController } from './control/video.js';
 import { RetainedStore } from './socket/retained.js';
 import { attachSocket } from './socket/server.js';
+import { IncidentStore } from './incidents/store.js';
+import { incidentRouter } from './incidents/router.js';
 
 export interface AppOptions {
   simSharedSecret: string;
@@ -20,6 +22,7 @@ export interface AppOptions {
   videoRtspInternal: string;
   videoWhepPublicUrl: string;
   videoSampleFiles: string[];
+  incidentLogDir?: string;
 }
 
 const publicDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
@@ -30,6 +33,7 @@ export function createApp(opts: AppOptions) {
   const retained = new RetainedStore();
   const sim = new SimClient(opts.simUrl);
   const startedAt = Date.now();
+  const incidentStore = new IncidentStore(join(opts.incidentLogDir ?? '/tmp/flytbase-incidents', 'incidents.jsonl'));
   let simConnected = false;
   let faults: FaultController | undefined;
 
@@ -37,6 +41,7 @@ export function createApp(opts: AppOptions) {
     simSharedSecret: opts.simSharedSecret,
     corsOrigin: opts.corsOrigin,
     retained,
+    incidentStore,
     onCommand: async (cmd: Command): Promise<CommandAck> => {
       try {
         return await sim.command(cmd);
@@ -68,6 +73,17 @@ export function createApp(opts: AppOptions) {
 
   app.use(cors({ origin: opts.corsOrigin.includes('*') ? '*' : opts.corsOrigin }));
   app.use(express.json());
+  app.use((req, res, next) => {
+    const authorization = req.get('authorization');
+    const bearer = authorization?.startsWith('Bearer ') ? authorization.slice(7).trim() : undefined;
+    const incidentToken = req.get('x-incident-token')?.trim() || bearer;
+    if (incidentToken && incidentStore.isIncidentToken(incidentToken)) {
+      if (req.path === '/api/devices' || req.path.startsWith('/api/control')) {
+        return res.status(403).json({ error: 'incident guests cannot access organization control data' });
+      }
+    }
+    next();
+  });
   app.use((req, _res, next) => {
     if (req.method !== 'GET') console.log(`[backend] ${req.method} ${req.path} from ${req.ip} ua=${(req.get('user-agent') ?? '').slice(0, 40)} ref=${req.get('referer') ?? '-'}`);
     next();
@@ -92,10 +108,11 @@ export function createApp(opts: AppOptions) {
   });
 
   app.use('/api/control', controlRouter(sim, video, faults));
+  app.use('/api/incidents', incidentRouter(incidentStore, hub.io));
 
   app.get('/dashboard', (_req, res) => res.sendFile(join(publicDir, 'dashboard.html')));
   app.use('/dashboard', express.static(publicDir));
   app.get('/', (_req, res) => res.redirect('/dashboard'));
 
-  return { app, httpServer, io: hub.io, publish: hub.publish, sim, video, retained, faults };
+  return { app, httpServer, io: hub.io, publish: hub.publish, sim, video, retained, faults, incidentStore };
 }

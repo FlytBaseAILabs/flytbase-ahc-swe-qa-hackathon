@@ -13,13 +13,18 @@ export class SocketClient {
 
   private socket: Socket | null = null;
   private handlers = new Map<string, Set<Handler>>();
+  private eventHandlers = new Map<string, Set<Handler>>();
   private statusListeners = new Set<(s: SocketStatus) => void>();
 
-  connect(url: string, orgId: string): void {
+  connect(
+    url: string,
+    orgId: string,
+    incidentAuth?: { incidentId: string; participantToken: string },
+  ): void {
     if (this.socket) this.disconnect();
     this.setStatus('connecting');
     const socket = io(url, {
-      auth: { 'org-id': orgId },
+      auth: incidentAuth ?? { 'org-id': orgId },
       reconnection: true,
       reconnectionDelay: 1000,
       reconnectionDelayMax: 5000,
@@ -64,6 +69,9 @@ export class SocketClient {
       const set = this.handlers.get(event);
       if (!set) return;
       for (const h of set) h(payload);
+      const eventSet = this.eventHandlers.get(event);
+      if (!eventSet) return;
+      for (const h of eventSet) h(payload);
     });
   }
 
@@ -81,6 +89,24 @@ export class SocketClient {
     return () => {
       this.statusListeners.delete(cb);
     };
+  }
+
+  onEvent(event: string, handler: Handler): () => void {
+    let set = this.eventHandlers.get(event);
+    if (!set) {
+      set = new Set();
+      this.eventHandlers.set(event, set);
+    }
+    set.add(handler);
+    return () => {
+      set?.delete(handler);
+      if (set?.size === 0) this.eventHandlers.delete(event);
+    };
+  }
+
+  emit(event: string, payload?: unknown): void {
+    if (payload === undefined) this.socket?.emit(event);
+    else this.socket?.emit(event, payload);
   }
 
   /** Ref-counted: Subscribe is sent on the first handler, Unsubscribe on the last. */
