@@ -1,6 +1,6 @@
 import { useTelemetryStore } from '../store/telemetry.store';
 import { TESTIDS } from '../testids';
-import { classifyFreshness } from '../freshness';
+import { classifyFreshness, freshnessAgeMs } from '../freshness';
 import { socketClient } from '../socket/socket-client';
 import { useEffect, useState } from 'react';
 
@@ -64,15 +64,13 @@ export function TelemetryPanel() {
           testid: `telemetry-dynamic-${attribute}`,
         }))
     : [];
-  const received = droneId ? receivedAt[droneId] : undefined;
-  const latestTimestamp = received
-    ? Object.values(received).sort((a, b) => b - a)[0]
-    : undefined;
+  const positionReceivedAt = droneId ? receivedAt[droneId]?.global_position : undefined;
+  const positionAgeMs = freshnessAgeMs(positionReceivedAt);
   const freshness = classifyFreshness(
-    latestTimestamp ? new Date(latestTimestamp).toISOString() : null,
+    positionAgeMs,
     socketConnected,
     droneId ? sourceConnected[droneId] !== false : false,
-    !!droneId,
+    !!positionReceivedAt,
   );
 
   return (
@@ -85,7 +83,7 @@ export function TelemetryPanel() {
       </h2>
       <div className={`freshness freshness-${freshness}`} data-testid="telemetry-freshness">
         {freshness}
-        {latestTimestamp ? ` · ${new Date(latestTimestamp).toLocaleTimeString()}` : ''}
+        {positionAgeMs !== null ? ` · ${Math.floor(positionAgeMs / 1000)}s ago` : ''}
       </div>
       <dl className="telemetry">
         {[...rows, ...dynamicRows].map((r) => (

@@ -39,7 +39,7 @@ export type MapView = '2d' | '3d';
 interface E2EMapSnapshot {
   entities: Array<{ id: string; latitude: number; longitude: number }>;
   telemetry: Record<string, unknown>;
-  receivedAt: Record<string, Record<string, number>>;
+  receivedAt: Record<string, Record<string, { ageMsAtReceipt: number; receivedAtMonotonicMs: number }>>;
   sourceConnected: Record<string, boolean>;
   selectedDeviceId: string | null;
 }

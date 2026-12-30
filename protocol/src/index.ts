@@ -411,6 +411,7 @@ export interface IncidentTelemetrySnapshot {
   attribute: TelemetryAttribute | string;
   payload: unknown;
   serverTimestamp: string;
+  serverAgeMs: number;
   source: 'connected' | 'disconnected';
 }
 
@@ -418,6 +419,7 @@ export interface IncidentLiveUpdate {
   topic: string;
   payload: unknown;
   serverTimestamp: string;
+  serverAgeMs: number;
   source: 'connected' | 'disconnected';
 }
 

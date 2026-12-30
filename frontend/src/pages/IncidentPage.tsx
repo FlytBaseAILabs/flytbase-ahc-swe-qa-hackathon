@@ -18,7 +18,7 @@ import { socketClient } from '../socket/socket-client';
 import { useTelemetryStore } from '../store/telemetry.store';
 import { TelemetryPanel } from '../components/TelemetryPanel';
 import { VideoTile } from '../components/VideoTile';
-import { classifyFreshness } from '../freshness';
+import { classifyFreshness, freshnessAgeMs } from '../freshness';
 
 const CesiumMap = lazy(() => import('../components/CesiumMap').then((m) => ({ default: m.CesiumMap })));
 
@@ -54,13 +54,14 @@ export function IncidentPage() {
   const telemetryFreshness = useTelemetryStore((state) => {
     const selectedId = state.selectedDeviceId;
     if (!selectedId) return 'unavailable';
-    const received = state.receivedAt[selectedId];
-    const latest = received ? Math.max(...Object.values(received)) : undefined;
+    const selected = state.devices.find((device) => device.id === selectedId);
+    const droneId = selected?.type === 'drone' ? selected.id : selected?.droneId;
+    const positionReceivedAt = droneId ? state.receivedAt[droneId]?.global_position : undefined;
     return classifyFreshness(
-      latest ? new Date(latest).toISOString() : null,
+      freshnessAgeMs(positionReceivedAt),
       socketStatus === 'connected',
-      state.sourceConnected[selectedId] !== false,
-      latest !== undefined,
+      droneId ? state.sourceConnected[droneId] !== false : false,
+      !!positionReceivedAt,
       incident?.status === 'closed',
     );
   });
@@ -117,7 +118,7 @@ export function IncidentPage() {
     for (const item of snapshot.telemetry) {
       const parts = item.topic.split('/');
       if (parts.length === 4) {
-        useTelemetryStore.getState().applyPayload(item.deviceId, parts[3] as import('@cockpit/protocol').TelemetryAttribute, item.payload);
+        useTelemetryStore.getState().applyPayload(item.deviceId, parts[3] as import('@cockpit/protocol').TelemetryAttribute, item.payload, item.serverAgeMs);
         useTelemetryStore.getState().setSourceConnection(item.deviceId, item.source === 'connected');
       }
     }
@@ -216,6 +217,7 @@ export function IncidentPage() {
         update.deviceId,
         update.attribute as import('@cockpit/protocol').TelemetryAttribute,
         update.payload,
+        update.serverAgeMs,
       );
       useTelemetryStore.getState().setSourceConnection(update.deviceId, update.source === 'connected');
     });

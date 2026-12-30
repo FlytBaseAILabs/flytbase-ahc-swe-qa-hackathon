@@ -86,6 +86,7 @@ export function incidentRouter(
         devices = [];
       }
       const telemetry: IncidentTelemetrySnapshot[] = [];
+      const snapshotAt = Date.now();
       for (const device of devices) {
         const attributes = device.type === 'drone'
           ? ['heartbeat', 'global_position', 'attitude', 'battery', 'flight_status', 'video']
@@ -94,12 +95,14 @@ export function incidentRouter(
           const topic = `${'flytbase'}/${device.id}/telemetry/${attribute}`;
           const payload = retained.get(topic);
           if (payload !== undefined) {
+            const retainedAt = retained.getTimestamp(topic) ?? snapshotAt;
             telemetry.push({
               topic,
               deviceId: device.id,
               attribute,
               payload,
-              serverTimestamp: new Date(retained.getTimestamp(topic) ?? Date.now()).toISOString(),
+              serverTimestamp: new Date(retainedAt).toISOString(),
+              serverAgeMs: Math.max(0, snapshotAt - retainedAt),
               source: simulatorConnected() ? 'connected' : 'disconnected',
             });
           }

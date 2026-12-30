@@ -61,10 +61,13 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
     const emit = () => {
       io.of('/').to(msg.topic).emit(msg.topic, msg.payload);
       const match = /^[^/]+\/([^/]+)\/telemetry\/(.+)$/.exec(msg.topic);
+      const sentAt = Date.now();
+      const retainedAt = deps.retained.getTimestamp(msg.topic) ?? sentAt;
       const update = {
         topic: msg.topic,
         payload: msg.payload,
-        serverTimestamp: new Date().toISOString(),
+        serverTimestamp: new Date(sentAt).toISOString(),
+        serverAgeMs: Math.max(0, sentAt - retainedAt),
         source: 'connected' as const,
         deviceId: match?.[1],
         attribute: match?.[2],

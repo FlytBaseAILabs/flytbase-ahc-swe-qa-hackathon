@@ -25,7 +25,7 @@ interface CheckRecord {
 interface MapProbe {
   entities: Array<{ id: string; latitude: number; longitude: number }>;
   telemetry: Record<string, Record<string, unknown>>;
-  receivedAt: Record<string, Record<string, number>>;
+  receivedAt: Record<string, Record<string, { ageMsAtReceipt: number; receivedAtMonotonicMs: number }>>;
   sourceConnected: Record<string, boolean>;
   selectedDeviceId: string | null;
 }
@@ -44,6 +44,7 @@ interface IncidentSnapshot {
     attribute: string;
     payload: Record<string, unknown>;
     serverTimestamp: string;
+    serverAgeMs: number;
     source: 'connected' | 'disconnected';
   }>;
   markers: Array<{ id: string; label: string; latitude: number; longitude: number; status: string }>;
@@ -190,6 +191,7 @@ async function readMapProbe(page: Page): Promise<MapProbe> {
 
 async function mediaState(page: Page): Promise<{
   currentTime: number;
+  totalVideoFrames: number;
   readyState: number;
   paused: boolean;
   width: number;
@@ -200,12 +202,13 @@ async function mediaState(page: Page): Promise<{
     return video
       ? {
           currentTime: video.currentTime,
+          totalVideoFrames: video.getVideoPlaybackQuality().totalVideoFrames,
           readyState: video.readyState,
           paused: video.paused,
           width: video.videoWidth,
           height: video.videoHeight,
         }
-      : { currentTime: 0, readyState: 0, paused: true, width: 0, height: 0 };
+      : { currentTime: 0, totalVideoFrames: 0, readyState: 0, paused: true, width: 0, height: 0 };
   });
 }
 
@@ -428,19 +431,23 @@ async function run(): Promise<void> {
       const snapshot = await incidentSnapshot(incidentId, ownerCredentials.ownerToken!);
       const video = telemetryItem(snapshot, droneId, 'video')?.payload as { enabled?: boolean } | undefined;
       assert(video?.enabled, `simulator/API says ${droneId} video is not enabled`);
-      const before = await mediaState(owner.page);
       await waitFor(
         () => mediaState(owner.page),
         (state) => state.readyState >= 2 && state.width > 0 && state.height > 0,
         'decoded video frame',
         15_000,
       );
+      const stateLabel = await waitFor(
+        () => owner.page.getByTestId('video-state').innerText(),
+        (value) => value.trim().toLowerCase() === 'live',
+        'video UI state to become live',
+        10_000,
+      );
+      const before = await mediaState(owner.page);
       await new Promise((resolve) => setTimeout(resolve, 1_500));
       const after = await mediaState(owner.page);
-      assert(after.currentTime > before.currentTime + 0.25, 'video frame clock did not advance');
-      const stateLabel = (await owner.page.getByTestId('video-state').innerText()).trim().toLowerCase();
-      assert(stateLabel === 'live', `video UI state is ${stateLabel} while API says the stream is enabled`);
-      return { before, after, stateLabel, apiEnabled: video.enabled };
+      assert(after.totalVideoFrames > before.totalVideoFrames, 'decoded video frame count did not advance');
+      return { before, after, stateLabel: stateLabel.trim().toLowerCase(), apiEnabled: video.enabled };
     });
 
     const isolationIncident = (await api<{ incident: { id: string }; ownerToken: string }>('/api/incidents', {
@@ -463,9 +470,14 @@ async function run(): Promise<void> {
     });
 
     await check('L2.video-freeze-detection', 2, ['FR-3.3', '§8.1'], async () => {
+      const liveLabel = await waitFor(
+        () => owner.page.getByTestId('video-state').innerText(),
+        (value) => value.trim().toLowerCase() === 'live',
+        'video UI state to become live before freeze injection',
+        20_000,
+      );
       const before = await mediaState(owner.page);
-      const initialLabel = (await owner.page.getByTestId('video-state').innerText()).trim().toLowerCase();
-      assert(initialLabel === 'live' && before.readyState >= 2, 'video must be live before freeze injection');
+      assert(before.readyState >= 2, 'video must have decoded frames before freeze injection');
       await api('/api/control/fault', {
         method: 'POST',
         body: { kind: 'video-freeze', deviceId: droneId, seconds: 12 },
@@ -482,8 +494,8 @@ async function run(): Promise<void> {
       const frozenAt = await mediaState(owner.page);
       await new Promise((resolve) => setTimeout(resolve, 1_000));
       const frozenAfter = await mediaState(owner.page);
-      assert(frozenAfter.currentTime - frozenAt.currentTime < 0.25,
-        'video frame clock kept advancing after the stream was frozen');
+      assert(frozenAfter.totalVideoFrames === frozenAt.totalVideoFrames,
+        `decoded video frames kept arriving after the stream was frozen (${frozenAt.totalVideoFrames} -> ${frozenAfter.totalVideoFrames})`);
       await api(`/api/control/fault/video-freeze?deviceId=${encodeURIComponent(droneId)}`, { method: 'DELETE' });
       injectedFaults.delete(`video-freeze:${droneId}`);
       await waitFor(
@@ -492,14 +504,15 @@ async function run(): Promise<void> {
         'video recovery after clearing freeze',
         12_000,
       );
-      return { initialLabel, frozenState, before, frozenAt, frozenAfter, recoveredLabel: 'live', faultKind: 'video-freeze', deviceId: droneId };
+      return { initialLabel: liveLabel.trim().toLowerCase(), frozenState, before, frozenAt, frozenAfter, recoveredLabel: 'live', faultKind: 'video-freeze', deviceId: droneId };
     });
 
     await check('L2.telemetry-freshness-transitions', 2, ['FR-3.2', '§8.1'], async () => {
       const freshnessSnapshot = await incidentSnapshot(incidentId, ownerCredentials.ownerToken!);
+      const freshnessSnapshotReceivedAt = performance.now();
       const baselineItem = telemetryItem(freshnessSnapshot, droneId, 'global_position');
       assert(baselineItem, 'API truth has no global-position timestamp for freshness checks');
-      const baselineAge = Date.now() - Date.parse(baselineItem.serverTimestamp);
+      const baselineAge = baselineItem.serverAgeMs + performance.now() - freshnessSnapshotReceivedAt;
       const viewerConnected = await uiSocketStatus(owner.page) === 'connected';
       const baselineExpected = observedFreshness(
         baselineAge,
@@ -528,9 +541,17 @@ async function run(): Promise<void> {
         const lagMs = typeof currentTimestamp === 'number' && typeof displayedTimestamp === 'number'
           ? Math.max(0, currentTimestamp - displayedTimestamp)
           : null;
-        return { lagMs, source, actual: await activeFreshnessLabel(owner.page) };
-      }, (value) => value.lagMs !== null && value.lagMs >= TELEMETRY_AGE_LIMITS_MS.live, 'delayed UI telemetry', 12_000);
-      const delayedExpected = observedFreshness(delayed.lagMs, true, delayed.source === 'connected');
+        return {
+          lagMs,
+          source,
+          viewerConnected: await uiSocketStatus(owner.page) === 'connected',
+          actual: await activeFreshnessLabel(owner.page),
+        };
+      }, (value) => value.lagMs !== null &&
+        observedFreshness(value.lagMs, value.viewerConnected, value.source === 'connected') === 'delayed' &&
+        value.actual === 'delayed',
+      'UI freshness to reach delayed after the independent lag threshold', 4_000);
+      const delayedExpected = observedFreshness(delayed.lagMs, delayed.viewerConnected, delayed.source === 'connected');
       assert(delayedExpected === 'delayed', `oracle classified delayed telemetry as ${delayedExpected}`);
       assert(delayed.actual === delayedExpected,
         `independent oracle expected ${delayedExpected} at ${delayed.lagMs}ms lag, UI showed ${delayed.actual}`);
@@ -553,20 +574,41 @@ async function run(): Promise<void> {
       injectedFaults.add('socket-drop');
       const stale = await waitFor(async () => {
         const latestSnapshot = await incidentSnapshot(incidentId, ownerCredentials.ownerToken!);
+        const snapshotReceivedAt = performance.now();
         const latest = telemetryItem(latestSnapshot, droneId, 'global_position');
-        assert(latest, 'API telemetry disappeared during a drop fault');
-        const ageMs = Date.now() - Date.parse(latest.serverTimestamp);
-        return { ageMs, actual: await activeFreshnessLabel(owner.page), source: latest.source };
-      }, (value) => value.ageMs >= TELEMETRY_AGE_LIMITS_MS.delayed, 'telemetry to become stale', 14_000);
-      const staleExpected = observedFreshness(stale.ageMs, true, stale.source === 'connected');
+        assert(latest, 'API global-position telemetry disappeared during a drop fault');
+        const ageMs = latest.serverAgeMs + performance.now() - snapshotReceivedAt;
+        const actual = await activeFreshnessLabel(owner.page);
+        const viewerConnected = await uiSocketStatus(owner.page) === 'connected';
+        const expected = observedFreshness(ageMs, viewerConnected, latest.source === 'connected');
+        assert(expected !== 'stale' || actual !== 'live',
+          `UI reported live while independent telemetry age was stale at ${ageMs}ms`);
+        assert(ageMs < TELEMETRY_AGE_LIMITS_MS.delayed + 1_000 || actual === 'stale',
+          `UI remained ${actual} more than one second after telemetry became stale at ${ageMs}ms`);
+        return {
+          ageMs,
+          actual,
+          source: latest.source,
+          viewerConnected,
+        };
+      }, (value) =>
+        observedFreshness(value.ageMs, value.viewerConnected, value.source === 'connected') === 'stale' &&
+        value.actual === 'stale',
+      'UI freshness to reach stale within one refresh interval of the independent age threshold',
+      TELEMETRY_AGE_LIMITS_MS.delayed + 2_000);
+      const staleExpected = observedFreshness(stale.ageMs, stale.viewerConnected, stale.source === 'connected');
       assert(staleExpected === 'stale', `oracle classified dropped telemetry as ${staleExpected}`);
       assert(stale.actual === staleExpected,
         `independent oracle expected stale at ${stale.ageMs}ms age, UI showed ${stale.actual}`);
       await api('/api/control/fault/socket-drop', { method: 'DELETE' });
       injectedFaults.delete('socket-drop');
       await waitFor(async () => {
-        const item = telemetryItem(await incidentSnapshot(incidentId, ownerCredentials.ownerToken!), droneId, 'global_position');
-        return item ? observedFreshness(Date.now() - Date.parse(item.serverTimestamp), true, item.source === 'connected') : 'unavailable';
+        const snapshot = await incidentSnapshot(incidentId, ownerCredentials.ownerToken!);
+        const snapshotReceivedAt = performance.now();
+        const item = telemetryItem(snapshot, droneId, 'global_position');
+        return item
+          ? observedFreshness(item.serverAgeMs + performance.now() - snapshotReceivedAt, true, item.source === 'connected')
+          : 'unavailable';
       }, (state) => state === 'live', 'telemetry recovery after dropped updates', 8_000);
       await api('/api/control/fault', {
         method: 'POST',

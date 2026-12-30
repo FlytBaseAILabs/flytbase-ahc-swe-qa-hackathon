@@ -11,6 +11,7 @@ import type {
   TelemetryAttribute,
   VideoPayload,
 } from '@cockpit/protocol';
+import type { FreshnessAnchor } from '../freshness';
 
 export interface DeviceData {
   heartbeat?: HeartbeatPayload;
@@ -43,12 +44,12 @@ export interface TelemetryState {
   alerts: RigAlert[];
   /** Bumped by panTo(); the map flies to the device when it sees a new seq. */
   panRequest: { deviceId: string; seq: number } | null;
-  receivedAt: Record<string, Record<string, number>>;
+  receivedAt: Record<string, Record<string, FreshnessAnchor>>;
   sourceConnected: Record<string, boolean>;
   setDevices: (devices: DeviceInfo[]) => void;
   select: (deviceId: string) => void;
   panTo: (deviceId: string) => void;
-  applyPayload: (deviceId: string, attribute: TelemetryAttribute, payload: unknown) => void;
+  applyPayload: (deviceId: string, attribute: TelemetryAttribute, payload: unknown, serverAgeMs?: number) => void;
   pushAlert: (deviceId: string, alert: AlertPayload) => void;
   dismissAlert: (id: string) => void;
   reset: () => void;
@@ -83,7 +84,7 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
     set({ panRequest: { deviceId, seq: (get().panRequest?.seq ?? 0) + 1 } });
   },
 
-  applyPayload(deviceId, attribute, payload) {
+  applyPayload(deviceId, attribute, payload, serverAgeMs = 0) {
     if (attribute === 'alerts') {
       get().pushAlert(deviceId, payload as AlertPayload);
       return;
@@ -92,7 +93,16 @@ export const useTelemetryStore = create<TelemetryState>((set, get) => ({
       const next: DeviceData = { ...(s.data[deviceId] ?? {}), [attribute]: payload };
       const deviceTimes = s.receivedAt[deviceId] ?? {};
       const patch: Partial<TelemetryState> = { data: { ...s.data, [deviceId]: next } };
-      patch.receivedAt = { ...s.receivedAt, [deviceId]: { ...deviceTimes, [attribute]: Date.now() } };
+      patch.receivedAt = {
+        ...s.receivedAt,
+        [deviceId]: {
+          ...deviceTimes,
+          [attribute]: {
+            ageMsAtReceipt: serverAgeMs,
+            receivedAtMonotonicMs: performance.now(),
+          },
+        },
+      };
       if (attribute === 'global_position') {
         const p = (payload as GlobalPositionPayload).position;
         const prev = s.track[deviceId] ?? [];

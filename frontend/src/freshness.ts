@@ -6,8 +6,28 @@ export const FRESHNESS_THRESHOLDS = {
   staleMaxMs: 30_000,
 } as const;
 
+export interface FreshnessAnchor {
+  ageMsAtReceipt: number;
+  receivedAtMonotonicMs: number;
+}
+
+export function freshnessAgeMs(
+  anchor: FreshnessAnchor | null | undefined,
+  nowMonotonicMs = performance.now(),
+): number | null {
+  if (
+    !anchor ||
+    !Number.isFinite(anchor.ageMsAtReceipt) ||
+    anchor.ageMsAtReceipt < 0 ||
+    !Number.isFinite(anchor.receivedAtMonotonicMs) ||
+    !Number.isFinite(nowMonotonicMs) ||
+    nowMonotonicMs < anchor.receivedAtMonotonicMs
+  ) return null;
+  return anchor.ageMsAtReceipt + nowMonotonicMs - anchor.receivedAtMonotonicMs;
+}
+
 export function classifyFreshness(
-  serverTimestamp: string | number | null | undefined,
+  ageMs: number | null | undefined,
   viewerConnected: boolean,
   sourceConnected: boolean,
   exists = true,
@@ -16,15 +36,10 @@ export function classifyFreshness(
   if (closed || !exists) return 'unavailable';
   if (!viewerConnected) return 'disconnected';
   if (!sourceConnected) return 'disconnected';
-  if (serverTimestamp == null) return 'unavailable';
-  const timestamp = typeof serverTimestamp === 'string'
-    ? Date.parse(serverTimestamp)
-    : serverTimestamp;
-  if (!Number.isFinite(timestamp)) return 'unavailable';
-  const age = Math.max(0, Date.now() - timestamp);
-  if (age < FRESHNESS_THRESHOLDS.liveMaxMs) return 'live';
-  if (age < FRESHNESS_THRESHOLDS.delayedMaxMs) return 'delayed';
-  if (age < FRESHNESS_THRESHOLDS.staleMaxMs) return 'stale';
+  if (ageMs == null || !Number.isFinite(ageMs) || ageMs < 0) return 'unavailable';
+  if (ageMs < FRESHNESS_THRESHOLDS.liveMaxMs) return 'live';
+  if (ageMs < FRESHNESS_THRESHOLDS.delayedMaxMs) return 'delayed';
+  if (ageMs < FRESHNESS_THRESHOLDS.staleMaxMs) return 'stale';
   return 'stale';
 }
 

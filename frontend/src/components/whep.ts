@@ -54,7 +54,7 @@ export function playWhep(url: string, video: HTMLVideoElement, onState: (s: Whep
   let cancelled = false;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let stallTimer: ReturnType<typeof setInterval> | null = null;
-  let lastTime = -1;
+  let lastFrameCount = -1;
   let lastProgress = Date.now();
   let first = true;
 
@@ -76,12 +76,18 @@ export function playWhep(url: string, video: HTMLVideoElement, onState: (s: Whep
   };
 
   const watchStall = () => {
-    lastTime = -1;
+    lastFrameCount = video.getVideoPlaybackQuality().totalVideoFrames;
     lastProgress = Date.now();
+    let hasProgress = false;
     stallTimer = setInterval(() => {
-      if (video.currentTime !== lastTime) {
-        lastTime = video.currentTime;
+      const frameCount = video.getVideoPlaybackQuality().totalVideoFrames;
+      if (frameCount > lastFrameCount) {
+        lastFrameCount = frameCount;
         lastProgress = Date.now();
+        if (!hasProgress) {
+          hasProgress = true;
+          onState('playing');
+        }
       } else if (Date.now() - lastProgress > STALL_MS) {
         scheduleRetry();
       }
@@ -94,7 +100,6 @@ export function playWhep(url: string, video: HTMLVideoElement, onState: (s: Whep
     first = false;
     try {
       const next = await openSession(url, video, () => {
-        onState('playing');
         watchStall();
       });
       if (cancelled) {
