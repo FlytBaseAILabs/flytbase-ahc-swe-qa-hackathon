@@ -42,6 +42,41 @@ export function createApp(opts: AppOptions) {
     corsOrigin: opts.corsOrigin,
     retained,
     incidentStore,
+    onIncidentSnapshot: async (incidentId, token) => {
+      const snapshot = incidentStore.getSnapshot(incidentId, token);
+      let devices: import('@cockpit/protocol').DeviceInfo[] = [];
+      try {
+        devices = await sim.devices();
+      } catch {
+        devices = [];
+      }
+      const telemetry: import('@cockpit/protocol').IncidentTelemetrySnapshot[] = [];
+      for (const device of devices) {
+        const attributes = device.type === 'drone'
+          ? ['heartbeat', 'global_position', 'attitude', 'battery', 'flight_status', 'video']
+          : ['heartbeat', 'dock'];
+        for (const attribute of attributes) {
+          const topic = `${opts.orgId}/${device.id}/telemetry/${attribute}`;
+          const payload = retained.get(topic);
+          if (payload !== undefined) {
+            telemetry.push({
+              topic,
+              deviceId: device.id,
+              attribute,
+              payload,
+              serverTimestamp: new Date(retained.getTimestamp(topic) ?? Date.now()).toISOString(),
+              source: simConnected ? 'connected' : 'disconnected',
+            });
+          }
+        }
+      }
+      return {
+        ...snapshot,
+        devices,
+        telemetry,
+        simulator: simConnected ? 'connected' : 'disconnected',
+      };
+    },
     onCommand: async (cmd: Command): Promise<CommandAck> => {
       try {
         return await sim.command(cmd);
@@ -108,7 +143,13 @@ export function createApp(opts: AppOptions) {
   });
 
   app.use('/api/control', controlRouter(sim, video, faults));
-  app.use('/api/incidents', incidentRouter(incidentStore, hub.io));
+  app.use('/api/incidents', incidentRouter(
+    incidentStore,
+    hub.io,
+    sim,
+    retained,
+    () => simConnected,
+  ));
 
   app.get('/dashboard', (_req, res) => res.sendFile(join(publicDir, 'dashboard.html')));
   app.use('/dashboard', express.static(publicDir));

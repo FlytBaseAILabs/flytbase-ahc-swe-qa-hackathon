@@ -1,5 +1,8 @@
 import { useTelemetryStore } from '../store/telemetry.store';
 import { TESTIDS } from '../testids';
+import { classifyFreshness } from '../freshness';
+import { socketClient } from '../socket/socket-client';
+import { useEffect, useState } from 'react';
 
 const WIND_DIRS = ['N/A', 'calm', 'N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 
@@ -25,6 +28,10 @@ export function TelemetryPanel() {
   const pos = drone?.global_position;
   const wind = dock?.weather.wind;
   const status = drone?.flight_status?.flight_status ?? 'unknown';
+  const receivedAt = useTelemetryStore((s) => s.receivedAt);
+  const sourceConnected = useTelemetryStore((s) => s.sourceConnected);
+  const [socketConnected, setSocketConnected] = useState(socketClient.status === 'connected');
+  useEffect(() => socketClient.onStatus((status) => setSocketConnected(status === 'connected')), []);
 
   const rows: Array<{ label: string; value: string; testid: string }> = [
     { label: 'Battery', value: fmt(drone?.battery?.percent, '%', 0), testid: TESTIDS.telemetryBattery },
@@ -42,6 +49,32 @@ export function TelemetryPanel() {
     { label: 'Dist. from home', value: fmt(pos?.home_position.distance, 'm', 0), testid: TESTIDS.telemetryHomeDistance },
   ];
 
+  const knownAttributes = new Set([
+    'heartbeat', 'global_position', 'attitude', 'battery',
+    'flight_status', 'video', 'dock',
+  ]);
+  const dynamicRows = drone
+    ? Object.entries(drone)
+        .filter(([attribute]) => !knownAttributes.has(attribute))
+        .map(([attribute, payload]) => ({
+          label: attribute.replaceAll('_', ' '),
+          value: typeof payload === 'object' && payload !== null
+            ? JSON.stringify(payload) ?? 'null'
+            : String(payload ?? '—'),
+          testid: `telemetry-dynamic-${attribute}`,
+        }))
+    : [];
+  const received = droneId ? receivedAt[droneId] : undefined;
+  const latestTimestamp = received
+    ? Object.values(received).sort((a, b) => b - a)[0]
+    : undefined;
+  const freshness = classifyFreshness(
+    latestTimestamp ? new Date(latestTimestamp).toISOString() : null,
+    socketConnected,
+    droneId ? sourceConnected[droneId] !== false : false,
+    !!droneId,
+  );
+
   return (
     <section className="panel">
       <h2 className="panel-title">
@@ -50,8 +83,12 @@ export function TelemetryPanel() {
           {status}
         </span>
       </h2>
+      <div className={`freshness freshness-${freshness}`} data-testid="telemetry-freshness">
+        {freshness}
+        {latestTimestamp ? ` · ${new Date(latestTimestamp).toLocaleTimeString()}` : ''}
+      </div>
       <dl className="telemetry">
-        {rows.map((r) => (
+        {[...rows, ...dynamicRows].map((r) => (
           <div key={r.testid} className="telemetry-row">
             <dt>{r.label}</dt>
             <dd data-testid={r.testid}>{r.value}</dd>

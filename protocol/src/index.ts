@@ -230,6 +230,11 @@ export interface IncidentParticipant {
   leftAt: string | null;
   joinState: ParticipantJoinState;
   connection: ParticipantConnection;
+  location?: {
+    latitude: number;
+    longitude: number;
+    serverTimestamp: string;
+  };
 }
 
 export interface Incident {
@@ -283,6 +288,32 @@ export interface IncidentEvent {
 export interface IncidentSocketSnapshot {
   incident: Incident;
   eventSequence: number;
+  devices: DeviceInfo[];
+  telemetry: IncidentTelemetrySnapshot[];
+  simulator: 'connected' | 'disconnected';
+}
+
+export type FreshnessState = 'live' | 'delayed' | 'stale' | 'disconnected' | 'unavailable';
+
+export interface IncidentTelemetrySnapshot {
+  topic: string;
+  deviceId: string;
+  attribute: TelemetryAttribute | string;
+  payload: unknown;
+  serverTimestamp: string;
+  source: 'connected' | 'disconnected';
+}
+
+export interface IncidentLiveUpdate {
+  topic: string;
+  payload: unknown;
+  serverTimestamp: string;
+  source: 'connected' | 'disconnected';
+}
+
+export interface ParticipantLocationRequest {
+  latitude: number;
+  longitude: number;
 }
 
 export const INCIDENT_EVENTS = {
@@ -291,4 +322,6 @@ export const INCIDENT_EVENTS = {
   SNAPSHOT: 'IncidentSnapshot',
   PARTICIPANTS: 'IncidentParticipants',
   CLOSED: 'IncidentClosed',
+  DEVICES: 'IncidentDevices',
+  TELEMETRY: 'IncidentTelemetry',
 } as const;

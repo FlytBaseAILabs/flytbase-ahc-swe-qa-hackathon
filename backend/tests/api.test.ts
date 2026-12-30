@@ -83,6 +83,14 @@ describe('http', () => {
     expect(participants.status).toBe(200);
     expect(participants.body.participants.map((p: { name: string }) => p.name)).toContain('Fire Lead');
 
+    const located = await request(app.app)
+      .post(`/api/incidents/${createdA.body.incident.id}/participants/${joined.body.participant.id}/location`)
+      .set('Authorization', `Bearer ${participantToken}`)
+      .send({ latitude: 18.5204, longitude: 73.8567 });
+    expect(located.status).toBe(200);
+    expect(located.body.incident.participants.find((p: { id: string }) => p.id === joined.body.participant.id).location)
+      .toEqual(expect.objectContaining({ latitude: 18.5204, longitude: 73.8567 }));
+
     const wrongIncident = await request(app.app)
       .get(`/api/incidents/${createdB.body.incident.id}/snapshot`)
       .set('Authorization', `Bearer ${participantToken}`);
@@ -162,11 +170,24 @@ describe('socket', () => {
       incident: expect.objectContaining({ id: created.body.incident.id, status: 'active' }),
     }));
 
+    const sim = await connect({ secret: SIM_SECRET }, '/sim');
+    const live = new Promise<unknown>((resolve) => guest.once('IncidentTelemetry', resolve));
+    sim.emit('publish', {
+      topic: topic('flytbase', 'drone-1', 'battery'),
+      payload: { percent: 64 },
+    });
+    expect(await live).toEqual(expect.objectContaining({
+      topic: topic('flytbase', 'drone-1', 'battery'),
+      payload: { percent: 64 },
+      source: 'connected',
+    }));
+
     const ack = await new Promise<{ ok: boolean; error?: string }>((resolve) =>
       guest.emit('command', { deviceId: 'drone-1', type: 'takeoff' }, resolve)
     );
     expect(ack).toEqual({ ok: false, error: 'guest connections cannot control drones' });
 
+    sim.close();
     guest.close();
   });
 });

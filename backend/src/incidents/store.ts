@@ -160,6 +160,32 @@ export class IncidentStore {
     };
   }
 
+  updateLocation(incidentId: string, participantId: string, participantToken: string, latitude: number, longitude: number) {
+    const incident = this.requireActive(incidentId);
+    const access = this.authenticate(incidentId, participantToken);
+    if (access.kind !== 'participant' || access.participantId !== participantId) {
+      throw Object.assign(new Error('participant token required'), { status: 403 });
+    }
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+      latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+      throw Object.assign(new Error('valid latitude and longitude are required'), { status: 400 });
+    }
+    const participant = incident.participants.find((p) => p.id === participantId);
+    if (!participant || participant.joinState === 'left') {
+      throw Object.assign(new Error('participant not found or inactive'), { status: 404 });
+    }
+    participant.location = {
+      latitude,
+      longitude,
+      serverTimestamp: new Date().toISOString(),
+    };
+    this.append(incidentId, 'participant.connection', {
+      participantId,
+      location: participant.location,
+    });
+    return this.publicIncident(incident);
+  }
+
   authenticate(incidentId: string, token: string): IncidentAccess {
     const incident = this.requireIncident(incidentId);
     if (!this.authenticateWithToken(incident, token)) {
@@ -186,6 +212,12 @@ export class IncidentStore {
       hash === incident.inviteTokenHash ||
       Object.values(incident.participantTokenHashes).includes(hash)
     );
+  }
+
+  activeIds(): string[] {
+    return [...this.incidents.values()]
+      .filter((incident) => incident.status === 'active')
+      .map((incident) => incident.id);
   }
 
   markConnected(incidentId: string, participantId: string) {
@@ -293,7 +325,12 @@ export class IncidentStore {
         payload.participantTokenHash as string;
     } else if (event.type === 'participant.connection') {
       const participant = incident.participants.find((p) => p.id === payload.participantId);
-      if (participant) participant.connection = payload.connection as IncidentParticipant['connection'];
+      if (participant && typeof payload.connection === 'string') {
+        participant.connection = payload.connection as IncidentParticipant['connection'];
+      }
+      if (participant && payload.location) {
+        participant.location = payload.location as IncidentParticipant['location'];
+      }
     } else if (event.type === 'participant.left') {
       const participant = incident.participants.find((p) => p.id === payload.participantId);
       if (participant) {

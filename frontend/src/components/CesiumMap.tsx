@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import * as Cesium from 'cesium';
 import 'cesium/Build/Cesium/Widgets/widgets.css';
-import type { DeviceInfo } from '@cockpit/protocol';
+import type { DeviceInfo, IncidentParticipant } from '@cockpit/protocol';
 import { config, type MapTerrain, type MapTiles } from '../config';
 import { useTelemetryStore, type TelemetryState } from '../store/telemetry.store';
 import { TESTIDS } from '../testids';
@@ -137,7 +137,7 @@ function tuneScene(viewer: Cesium.Viewer): void {
 const trackId = (id: string) => `track:${id}`;
 const heightLineId = (id: string) => `hline:${id}`;
 const heightLabelId = (id: string) => `hlabel:${id}`;
-const DERIVED_PREFIXES = ['track:', 'hline:', 'hlabel:'];
+const DERIVED_PREFIXES = ['track:', 'hline:', 'hlabel:', 'participant:'];
 
 /** Device id an entity belongs to (strips track/height-line/height-label prefixes). */
 function ownerId(entityId: string): string {
@@ -211,8 +211,41 @@ function syncEntities(
   state: TelemetryState,
   flownHome: { current: boolean },
   ground: Map<string, number>,
+  participants: IncidentParticipant[] = [],
 ): void {
   const byId = new Map<string, DeviceInfo>(state.devices.map((d) => [d.id, d]));
+
+  for (const participant of participants) {
+    if (!participant.location || participant.joinState === 'left') continue;
+    const id = `participant:${participant.id}`;
+    const entity = viewer.entities.getOrCreateEntity(id);
+    entity.position = new Cesium.ConstantPositionProperty(Cesium.Cartesian3.fromDegrees(
+      participant.location.longitude,
+      participant.location.latitude,
+      groundHeight(viewer, ground, id, participant.location.longitude, participant.location.latitude),
+    ));
+    if (!entity.point) {
+      entity.point = new Cesium.PointGraphics({
+        pixelSize: 12,
+        color: Cesium.Color.fromCssColorString('#78CEA7'),
+        outlineColor: Cesium.Color.WHITE,
+        outlineWidth: 2,
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
+      });
+      entity.label = new Cesium.LabelGraphics({
+        text: participant.name,
+        font: '12px Inter, sans-serif',
+        fillColor: Cesium.Color.WHITE,
+        outlineColor: Cesium.Color.BLACK,
+        outlineWidth: 2,
+        style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+        verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+        pixelOffset: new Cesium.Cartesian2(0, -10),
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
+      });
+    }
+    entity.label!.text = new Cesium.ConstantProperty(`${participant.name} · ${participant.role}`);
+  }
 
   for (const device of state.devices) {
     const dd = state.data[device.id];
@@ -308,7 +341,12 @@ function syncEntities(
   }
 
   for (const entity of viewer.entities.values.slice()) {
-    if (!byId.has(ownerId(String(entity.id)))) viewer.entities.remove(entity);
+    const id = String(entity.id);
+    if (id.startsWith('participant:')) {
+      if (!participants.some((participant) => `participant:${participant.id}` === id)) viewer.entities.remove(entity);
+    } else if (!byId.has(ownerId(id))) {
+      viewer.entities.remove(entity);
+    }
   }
 
   viewer.scene.requestRender();
@@ -330,9 +368,11 @@ function setView(viewer: Cesium.Viewer, view: MapView): void {
   });
 }
 
-export function CesiumMap() {
+export function CesiumMap({ participants = [] }: { participants?: IncidentParticipant[] }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<Cesium.Viewer | null>(null);
+  const participantsRef = useRef(participants);
+  participantsRef.current = participants;
   const [view, setViewState] = useState<MapView>('3d');
 
   useEffect(() => {
@@ -358,9 +398,9 @@ export function CesiumMap() {
       if (devices.some((d) => d.id === deviceId && d.type === 'drone')) select(deviceId);
     }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
 
-    syncEntities(viewer, useTelemetryStore.getState(), flownHome, ground);
+    syncEntities(viewer, useTelemetryStore.getState(), flownHome, ground, participantsRef.current);
     const unsubscribe = useTelemetryStore.subscribe((state) => {
-      syncEntities(viewer, state, flownHome, ground);
+      syncEntities(viewer, state, flownHome, ground, participantsRef.current);
       panToDevice(viewer, state, lastPanSeq, ground);
     });
 
@@ -371,6 +411,13 @@ export function CesiumMap() {
       viewer.destroy();
     };
   }, []);
+
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (viewer) {
+      syncEntities(viewer, useTelemetryStore.getState(), { current: true }, new Map(), participants);
+    }
+  }, [participants]);
 
   const choose = (next: MapView) => {
     const viewer = viewerRef.current;

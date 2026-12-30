@@ -12,6 +12,13 @@ export interface SocketDeps {
   corsOrigin: string[];
   retained: RetainedStore;
   incidentStore: IncidentStore;
+  onIncidentSnapshot?: (incidentId: string, token: string) => Promise<{
+    incident: import('@cockpit/protocol').Incident;
+    eventSequence: number;
+    devices: import('@cockpit/protocol').DeviceInfo[];
+    telemetry: import('@cockpit/protocol').IncidentTelemetrySnapshot[];
+    simulator: 'connected' | 'disconnected';
+  }>;
   onCommand: (cmd: Command) => Promise<CommandAck>;
   onSimStatus: (connected: boolean) => void;
   /** Set after construction so the controller can kick sockets through the hub. */
@@ -35,7 +42,21 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
     const f = faults();
     if (f?.shouldDrop(msg.topic)) return;
     if (!msg.topic.endsWith('/alerts')) deps.retained.set(msg.topic, msg.payload);
-    const emit = () => io.of('/').to(msg.topic).emit(msg.topic, msg.payload);
+    const emit = () => {
+      io.of('/').to(msg.topic).emit(msg.topic, msg.payload);
+      const match = /^[^/]+\/([^/]+)\/telemetry\/(.+)$/.exec(msg.topic);
+      const update = {
+        topic: msg.topic,
+        payload: msg.payload,
+        serverTimestamp: new Date().toISOString(),
+        source: 'connected' as const,
+        deviceId: match?.[1],
+        attribute: match?.[2],
+      };
+      for (const incidentId of deps.incidentStore.activeIds()) {
+        io.of('/').to(`incident:${incidentId}`).emit(INCIDENT_EVENTS.TELEMETRY, update);
+      }
+    };
     const delay = f?.delayFor() ?? 0;
     if (delay > 0) setTimeout(emit, delay);
     else emit();
@@ -69,10 +90,25 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
         deps.incidentStore.markConnected(incidentId, participantId);
         io.in(`incident:${incidentId}`).emit(INCIDENT_EVENTS.PARTICIPANTS, deps.incidentStore.get(incidentId));
       }
-      socket.on(INCIDENT_EVENTS.SUBSCRIBE, () => {
-        const snapshot = deps.incidentStore.getSnapshot(incidentId, socket.handshake.auth.participantToken);
+      socket.on(INCIDENT_EVENTS.SUBSCRIBE, async () => {
         socket.join(`incident:${incidentId}`);
-        socket.emit(INCIDENT_EVENTS.SNAPSHOT, snapshot);
+        try {
+          const snapshot = deps.onIncidentSnapshot
+            ? await deps.onIncidentSnapshot(incidentId, socket.handshake.auth.participantToken)
+            : {
+                ...deps.incidentStore.getSnapshot(incidentId, socket.handshake.auth.participantToken),
+                devices: [],
+                telemetry: [],
+                simulator: 'disconnected' as const,
+              };
+          socket.emit(INCIDENT_EVENTS.SNAPSHOT, snapshot);
+          socket.emit(INCIDENT_EVENTS.DEVICES, snapshot.devices);
+        } catch (error) {
+          socket.emit(INCIDENT_EVENTS.CLOSED, {
+            incident: deps.incidentStore.get(incidentId),
+            error: (error as Error).message,
+          });
+        }
       });
       socket.on(INCIDENT_EVENTS.UNSUBSCRIBE, () => {
         socket.leave(`incident:${incidentId}`);

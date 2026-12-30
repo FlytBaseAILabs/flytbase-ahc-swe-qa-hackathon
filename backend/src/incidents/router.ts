@@ -6,6 +6,10 @@ import type {
   IncidentJoinRequest,
 } from '@cockpit/protocol';
 import type { IncidentStore } from './store.js';
+import type { SimClient } from '../control/sim-client.js';
+import type { RetainedStore } from '../socket/retained.js';
+import type { IncidentTelemetrySnapshot } from '@cockpit/protocol';
+import type { ParticipantLocationRequest } from '@cockpit/protocol';
 
 function bearerToken(req: import('express').Request) {
   const authorization = req.get('authorization');
@@ -21,7 +25,13 @@ function sendError(res: Response, error: unknown) {
   res.status(status).json({ error: (error as Error).message });
 }
 
-export function incidentRouter(store: IncidentStore, io: Server): Router {
+export function incidentRouter(
+  store: IncidentStore,
+  io: Server,
+  sim: SimClient,
+  retained: RetainedStore,
+  simulatorConnected: () => boolean,
+): Router {
   const r = Router();
 
   r.post('/', (req, res) => {
@@ -45,12 +55,43 @@ export function incidentRouter(store: IncidentStore, io: Server): Router {
     }
   });
 
-  r.get('/:incidentId/snapshot', (req, res) => {
+  r.get('/:incidentId/snapshot', async (req, res) => {
     try {
       const token = bearerToken(req);
       if (!token) return res.status(401).json({ error: 'incident access token required' });
       const snapshot = store.getSnapshot(req.params.incidentId, token);
-      res.json(snapshot);
+      let devices: import('@cockpit/protocol').DeviceInfo[] = [];
+      try {
+        devices = await sim.devices();
+      } catch {
+        devices = [];
+      }
+      const telemetry: IncidentTelemetrySnapshot[] = [];
+      for (const device of devices) {
+        const attributes = device.type === 'drone'
+          ? ['heartbeat', 'global_position', 'attitude', 'battery', 'flight_status', 'video']
+          : ['heartbeat', 'dock'];
+        for (const attribute of attributes) {
+          const topic = `${'flytbase'}/${device.id}/telemetry/${attribute}`;
+          const payload = retained.get(topic);
+          if (payload !== undefined) {
+            telemetry.push({
+              topic,
+              deviceId: device.id,
+              attribute,
+              payload,
+              serverTimestamp: new Date(retained.getTimestamp(topic) ?? Date.now()).toISOString(),
+              source: simulatorConnected() ? 'connected' : 'disconnected',
+            });
+          }
+        }
+      }
+      res.json({
+        ...snapshot,
+        devices,
+        telemetry,
+        simulator: simulatorConnected() ? 'connected' : 'disconnected',
+      });
     } catch (error) {
       sendError(res, error);
     }
@@ -72,6 +113,25 @@ export function incidentRouter(store: IncidentStore, io: Server): Router {
       const token = bearerToken(req);
       if (!token) return res.status(401).json({ error: 'participant token required' });
       const incident = store.leave(req.params.incidentId, req.params.participantId, token);
+      io.in(`incident:${req.params.incidentId}`).emit(INCIDENT_EVENTS.PARTICIPANTS, incident);
+      res.json({ incident });
+    } catch (error) {
+      sendError(res, error);
+    }
+  });
+
+  r.post('/:incidentId/participants/:participantId/location', (req, res) => {
+    try {
+      const token = bearerToken(req);
+      if (!token) return res.status(401).json({ error: 'participant token required' });
+      const body = req.body as ParticipantLocationRequest;
+      const incident = store.updateLocation(
+        req.params.incidentId,
+        req.params.participantId,
+        token,
+        body?.latitude,
+        body?.longitude,
+      );
       io.in(`incident:${req.params.incidentId}`).emit(INCIDENT_EVENTS.PARTICIPANTS, incident);
       res.json({ incident });
     } catch (error) {

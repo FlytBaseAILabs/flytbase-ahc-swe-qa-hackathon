@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { useTelemetryStore } from '../store/telemetry.store';
 import { TESTIDS } from '../testids';
 import { playWhep, type WhepState } from './whep';
+import { classifyFreshness } from '../freshness';
+import { socketClient } from '../socket/socket-client';
 
 export function VideoTile() {
   const selected = useTelemetryStore((s) => s.selectedDeviceId);
@@ -11,6 +13,11 @@ export function VideoTile() {
   const video = useTelemetryStore((s) => (droneId ? s.data[droneId]?.video : undefined));
   const videoRef = useRef<HTMLVideoElement>(null);
   const [state, setState] = useState<WhepState>('connecting');
+  const [socketConnected, setSocketConnected] = useState(socketClient.status === 'connected');
+  const receivedAt = useTelemetryStore((s) => (droneId ? s.receivedAt[droneId]?.video : undefined));
+  const sourceConnected = useTelemetryStore((s) => (droneId ? s.sourceConnected[droneId] : true));
+
+  useEffect(() => socketClient.onStatus((status) => setSocketConnected(status === 'connected')), []);
 
   const enabled = video?.enabled === true && !!video.url;
 
@@ -20,7 +27,17 @@ export function VideoTile() {
     return playWhep(video.url, el, setState);
   }, [enabled, video?.url]);
 
-  const label = !enabled ? 'off' : state === 'playing' ? 'live' : state;
+  const freshness = classifyFreshness(
+    receivedAt ? new Date(receivedAt).toISOString() : null,
+    socketConnected,
+    sourceConnected !== false,
+    enabled,
+  );
+  const label = !enabled
+    ? 'unavailable'
+    : state === 'reconnecting' || state === 'connecting'
+      ? 'disconnected'
+      : freshness;
 
   return (
     <div className="video-tile">
