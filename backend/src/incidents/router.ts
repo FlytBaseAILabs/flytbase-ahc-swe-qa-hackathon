@@ -38,6 +38,17 @@ export function incidentRouter(
   simulatorConnected: () => boolean,
 ): Router {
   const r = Router();
+  const emitLatestEvent = (incidentId: string) => {
+    const event = store.latestEvent(incidentId);
+    if (!event) return;
+    for (const socket of io.of('/').sockets.values()) {
+      if (!socket.rooms.has(`incident:${incidentId}`)) continue;
+      const token = socket.handshake.auth.participantToken;
+      if (typeof token === 'string' && store.eventVisibleToParticipant(incidentId, event, token)) {
+        socket.emit(INCIDENT_EVENTS.EVENT, event);
+      }
+    }
+  };
 
   r.post('/', (req, res) => {
     try {
@@ -54,7 +65,10 @@ export function incidentRouter(
       if (typeof body?.inviteToken !== 'string') {
         return res.status(400).json({ error: 'inviteToken is required' });
       }
-      res.json(store.join(req.params.incidentId, body.inviteToken, body.name, body.role));
+      const joined = store.join(req.params.incidentId, body.inviteToken, body.name, body.role);
+      io.in(`incident:${req.params.incidentId}`).emit(INCIDENT_EVENTS.PARTICIPANTS, joined.incident);
+      emitLatestEvent(req.params.incidentId);
+      res.json(joined);
     } catch (error) {
       sendError(res, error);
     }
@@ -97,6 +111,8 @@ export function incidentRouter(
         telemetry,
         simulator: simulatorConnected() ? 'connected' : 'disconnected',
         ...store.communication(req.params.incidentId, token),
+        summary: store.summary(req.params.incidentId, token),
+        events: store.eventsAfter(req.params.incidentId, token, Number(req.query.after ?? 0)),
       });
     } catch (error) {
       sendError(res, error);
@@ -120,6 +136,7 @@ export function incidentRouter(
       if (!token) return res.status(401).json({ error: 'participant token required' });
       const incident = store.leave(req.params.incidentId, req.params.participantId, token);
       io.in(`incident:${req.params.incidentId}`).emit(INCIDENT_EVENTS.PARTICIPANTS, incident);
+      emitLatestEvent(req.params.incidentId);
       res.json({ incident });
     } catch (error) {
       sendError(res, error);
@@ -139,6 +156,7 @@ export function incidentRouter(
         body?.longitude,
       );
       io.in(`incident:${req.params.incidentId}`).emit(INCIDENT_EVENTS.PARTICIPANTS, incident);
+      emitLatestEvent(req.params.incidentId);
       res.json({ incident });
     } catch (error) {
       sendError(res, error);
@@ -150,7 +168,7 @@ export function incidentRouter(
       const token = bearerToken(req);
       if (!token) return res.status(401).json({ error: 'participant token required' });
       const marker = store.createMarker(req.params.incidentId, token, req.body as IncidentMarkerRequest);
-      io.in(`incident:${req.params.incidentId}`).emit(INCIDENT_EVENTS.MARKER, { marker });
+      emitLatestEvent(req.params.incidentId);
       res.status(201).json({ marker });
     } catch (error) {
       sendError(res, error);
@@ -162,7 +180,7 @@ export function incidentRouter(
       const token = bearerToken(req);
       if (!token) return res.status(401).json({ error: 'participant token required' });
       const marker = store.supersedeMarker(req.params.incidentId, req.params.markerId, token);
-      io.in(`incident:${req.params.incidentId}`).emit(INCIDENT_EVENTS.MARKER, { marker });
+      emitLatestEvent(req.params.incidentId);
       res.json({ marker });
     } catch (error) {
       sendError(res, error);
@@ -174,7 +192,7 @@ export function incidentRouter(
       const token = bearerToken(req);
       if (!token) return res.status(401).json({ error: 'participant token required' });
       const marker = store.closeMarker(req.params.incidentId, req.params.markerId, token);
-      io.in(`incident:${req.params.incidentId}`).emit(INCIDENT_EVENTS.MARKER, { marker });
+      emitLatestEvent(req.params.incidentId);
       res.json({ marker });
     } catch (error) {
       sendError(res, error);
@@ -186,17 +204,7 @@ export function incidentRouter(
       const token = bearerToken(req);
       if (!token) return res.status(401).json({ error: 'participant token required' });
       const message = store.createMessage(req.params.incidentId, token, req.body as IncidentMessageRequest);
-      const room = io.in(`incident:${req.params.incidentId}`);
-      if (message.scope === 'broadcast') {
-        room.emit(INCIDENT_EVENTS.MESSAGE, { message });
-      } else {
-        for (const [socketId, socket] of io.of('/').sockets) {
-          if (socket.data.incidentId !== req.params.incidentId) continue;
-          if (message.recipientIds.includes(socket.data.participantId) || socket.data.participantId === message.senderId) {
-            socket.emit(INCIDENT_EVENTS.MESSAGE, { message });
-          }
-        }
-      }
+      emitLatestEvent(req.params.incidentId);
       res.status(201).json({ message });
     } catch (error) {
       sendError(res, error);
@@ -208,10 +216,7 @@ export function incidentRouter(
       const token = bearerToken(req);
       if (!token) return res.status(401).json({ error: 'participant token required' });
       const acknowledgement = store.acknowledgeMessage(req.params.incidentId, req.params.messageId, token);
-      io.in(`incident:${req.params.incidentId}`).emit(INCIDENT_EVENTS.ACKNOWLEDGED, {
-        messageId: req.params.messageId,
-        acknowledgement,
-      });
+      emitLatestEvent(req.params.incidentId);
       res.json({ acknowledgement });
     } catch (error) {
       sendError(res, error);
@@ -223,7 +228,7 @@ export function incidentRouter(
       const token = bearerToken(req);
       if (!token) return res.status(401).json({ error: 'participant token required' });
       const observation = store.createObservation(req.params.incidentId, token, req.body as IncidentObservationRequest);
-      io.in(`incident:${req.params.incidentId}`).emit(INCIDENT_EVENTS.OBSERVATION, { observation });
+      emitLatestEvent(req.params.incidentId);
       res.status(201).json({ observation });
     } catch (error) {
       sendError(res, error);
@@ -235,6 +240,7 @@ export function incidentRouter(
       const token = bearerToken(req);
       if (!token) return res.status(401).json({ error: 'owner token required' });
       const incident = store.end(req.params.incidentId, token);
+      emitLatestEvent(req.params.incidentId);
       io.in(`incident:${req.params.incidentId}`).emit(INCIDENT_EVENTS.CLOSED, { incident });
       io.in(`incident:${req.params.incidentId}`).disconnectSockets(true);
       res.json({ incident });
@@ -251,6 +257,23 @@ export function incidentRouter(
       res.json({
         ...history,
         ...store.communication(req.params.incidentId, token),
+      });
+    } catch (error) {
+      sendError(res, error);
+    }
+  });
+
+  r.get('/:incidentId/events', (req, res) => {
+    try {
+      const token = bearerToken(req);
+      if (!token) return res.status(401).json({ error: 'incident access token required' });
+      const after = req.query.after === undefined ? 0 : Number(req.query.after);
+      if (!Number.isSafeInteger(after) || after < 0) {
+        return res.status(400).json({ error: 'after must be a non-negative integer sequence' });
+      }
+      res.json({
+        events: store.eventsAfter(req.params.incidentId, token, after),
+        eventSequence: store.eventSequence(req.params.incidentId),
       });
     } catch (error) {
       sendError(res, error);

@@ -8,6 +8,7 @@ import type {
   IncidentMarker,
   IncidentMessage,
   IncidentObservation,
+  IncidentSummary,
 } from '@cockpit/protocol';
 
 interface StoredIncident extends Incident {
@@ -146,7 +147,13 @@ export class IncidentStore {
     if (incident.status !== 'closed') {
       throw Object.assign(new Error('closed history is unavailable while incident is active'), { status: 409 });
     }
-    return { incident: this.publicIncident(incident), events: this.events(incidentId) };
+    const communication = this.communication(incidentId, token);
+    return {
+      incident: this.publicIncident(incident),
+      events: this.visibleEvents(incidentId, token),
+      ...communication,
+      summary: this.summary(incidentId, token),
+    };
   }
 
   getSnapshot(incidentId: string, token: string) {
@@ -183,6 +190,7 @@ export class IncidentStore {
             updatedAt: event.serverTimestamp,
           });
         }
+
       } else if (event.type === 'message.created') {
         const message = payload.message as IncidentMessage;
         messages.set(message.id, message);
@@ -205,6 +213,36 @@ export class IncidentStore {
       markers: [...markers.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
       messages: [...messages.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
       observations: [...observations.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
+    };
+  }
+
+  eventsAfter(incidentId: string, token: string, afterSequence: number): IncidentEvent[] {
+    this.requireIncidentToken(incidentId, token);
+    const safeCursor = Number.isSafeInteger(afterSequence) && afterSequence >= 0 ? afterSequence : 0;
+    return this.visibleEvents(incidentId, token).filter((event) => event.sequence > safeCursor);
+  }
+
+  latestEvent(incidentId: string): IncidentEvent | undefined {
+    return this.events(incidentId).at(-1);
+  }
+
+  eventSequence(incidentId: string): number {
+    this.requireIncident(incidentId);
+    return this.sequences.get(incidentId) ?? 0;
+  }
+
+  summary(incidentId: string, token: string): IncidentSummary {
+    const incident = this.requireIncident(incidentId);
+    const communication = this.communication(incidentId, token);
+    const events = this.visibleEvents(incidentId, token);
+    const end = incident.endedAt ? Date.parse(incident.endedAt) : Date.now();
+    return {
+      elapsedSeconds: Math.max(0, Math.floor((end - Date.parse(incident.createdAt)) / 1000)),
+      participantJoins: events.filter((event) => event.type === 'participant.joined').length,
+      participantLeaves: events.filter((event) => event.type === 'participant.left').length,
+      activeMarkers: communication.markers.filter((marker) => marker.status === 'active'),
+      recentMessages: communication.messages.slice(-5),
+      latestObservations: communication.observations.slice(-5),
     };
   }
 
@@ -393,6 +431,53 @@ export class IncidentStore {
     if (!this.authenticateWithToken(incident, token)) {
       throw Object.assign(new Error('incident access required'), { status: 403 });
     }
+  }
+
+  private visibleEvents(incidentId: string, token: string): IncidentEvent[] {
+    const access = this.authenticate(incidentId, token);
+    const participantId = access.kind === 'invite' ? undefined : access.participantId;
+    const visibleMessages = new Set<string>();
+    const events = this.events(incidentId);
+    for (const event of events) {
+      if (event.type !== 'message.created' || !participantId) continue;
+      const message = (event.payload as { message: IncidentMessage }).message;
+      if (this.canReadMessage(message, participantId)) visibleMessages.add(message.id);
+    }
+    return events.filter((event) => {
+      if (event.type === 'message.created') {
+        return visibleMessages.has((event.payload as { message: IncidentMessage }).message.id);
+      }
+      if (event.type === 'message.acknowledged') {
+        return visibleMessages.has((event.payload as { messageId: string }).messageId);
+      }
+      return true;
+    });
+  }
+
+  canReadMessage(message: IncidentMessage, participantId: string): boolean {
+    return message.scope === 'broadcast' ||
+      message.senderId === participantId ||
+      message.recipientIds.includes(participantId);
+  }
+
+  eventVisibleToParticipant(incidentId: string, event: IncidentEvent, token: string): boolean {
+    const access = this.authenticate(incidentId, token);
+    if (access.kind === 'invite') return false;
+    if (event.type === 'message.created') {
+      const message = (event.payload as { message: IncidentMessage }).message;
+      return this.canReadMessage(message, access.participantId);
+    }
+    if (event.type === 'message.acknowledged') {
+      const messageId = (event.payload as { messageId: string }).messageId;
+      const messageEvent = this.events(incidentId).find((candidate) =>
+        candidate.type === 'message.created' &&
+        (candidate.payload as { message: IncidentMessage }).message.id === messageId
+      );
+      if (!messageEvent) return false;
+      const message = (messageEvent.payload as { message: IncidentMessage }).message;
+      return this.canReadMessage(message, access.participantId);
+    }
+    return true;
   }
 
   private requireParticipantAccess(incidentId: string, token: string) {

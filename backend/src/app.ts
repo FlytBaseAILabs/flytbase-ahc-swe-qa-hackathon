@@ -33,7 +33,7 @@ export function createApp(opts: AppOptions) {
   const retained = new RetainedStore();
   const sim = new SimClient(opts.simUrl);
   const startedAt = Date.now();
-  const incidentStore = new IncidentStore(join(opts.incidentLogDir ?? '/tmp/flytbase-incidents', 'incidents.jsonl'));
+  const incidentStore = new IncidentStore(join(opts.incidentLogDir ?? join(process.cwd(), 'data', 'incidents'), 'incidents.jsonl'));
   let simConnected = false;
   let faults: FaultController | undefined;
 
@@ -42,7 +42,7 @@ export function createApp(opts: AppOptions) {
     corsOrigin: opts.corsOrigin,
     retained,
     incidentStore,
-    onIncidentSnapshot: async (incidentId, token) => {
+    onIncidentSnapshot: async (incidentId, token, afterSequence) => {
       const snapshot = incidentStore.getSnapshot(incidentId, token);
       let devices: import('@cockpit/protocol').DeviceInfo[] = [];
       try {
@@ -76,6 +76,8 @@ export function createApp(opts: AppOptions) {
         telemetry,
         simulator: simConnected ? 'connected' : 'disconnected',
         ...incidentStore.communication(incidentId, token),
+        events: incidentStore.eventsAfter(incidentId, token, afterSequence),
+        summary: incidentStore.summary(incidentId, token),
       };
     },
     onCommand: async (cmd: Command): Promise<CommandAck> => {

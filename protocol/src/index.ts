@@ -278,6 +278,16 @@ export interface IncidentHistory {
   markers?: IncidentMarker[];
   messages?: IncidentMessage[];
   observations?: IncidentObservation[];
+  summary?: IncidentSummary;
+}
+
+export interface IncidentSummary {
+  elapsedSeconds: number;
+  participantJoins: number;
+  participantLeaves: number;
+  activeMarkers: IncidentMarker[];
+  recentMessages: IncidentMessage[];
+  latestObservations: IncidentObservation[];
 }
 
 export interface IncidentEvent {
@@ -309,6 +319,8 @@ export interface IncidentSocketSnapshot {
   markers: IncidentMarker[];
   messages: IncidentMessage[];
   observations: IncidentObservation[];
+  events: IncidentEvent[];
+  summary: IncidentSummary;
 }
 
 export type MapMarkerStatus = 'active' | 'superseded' | 'closed';
@@ -426,4 +438,5 @@ export const INCIDENT_EVENTS = {
   MESSAGE: 'IncidentMessage',
   ACKNOWLEDGED: 'IncidentAcknowledged',
   OBSERVATION: 'IncidentObservation',
+  EVENT: 'IncidentEvent',
 } as const;

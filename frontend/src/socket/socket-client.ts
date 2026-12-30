@@ -15,6 +15,7 @@ export class SocketClient {
   private handlers = new Map<string, Set<Handler>>();
   private eventHandlers = new Map<string, Set<Handler>>();
   private statusListeners = new Set<(s: SocketStatus) => void>();
+  private incidentSubscriptions = new Map<string, { token: string; cursor: () => number }>();
 
   connect(
     url: string,
@@ -35,6 +36,12 @@ export class SocketClient {
       this.setStatus('connected');
       for (const topic of this.handlers.keys()) {
         socket.emit(CLIENT_EVENTS.SUBSCRIBE, { topic });
+      }
+      for (const [incidentId, subscription] of this.incidentSubscriptions) {
+        socket.emit('IncidentSubscribe', {
+          afterSequence: subscription.cursor(),
+          incidentId,
+        });
       }
     });
 
@@ -67,11 +74,9 @@ export class SocketClient {
 
     socket.onAny((event: string, payload: unknown) => {
       const set = this.handlers.get(event);
-      if (!set) return;
-      for (const h of set) h(payload);
+      if (set) for (const h of set) h(payload);
       const eventSet = this.eventHandlers.get(event);
-      if (!eventSet) return;
-      for (const h of eventSet) h(payload);
+      if (eventSet) for (const h of eventSet) h(payload);
     });
   }
 
@@ -107,6 +112,22 @@ export class SocketClient {
   emit(event: string, payload?: unknown): void {
     if (payload === undefined) this.socket?.emit(event);
     else this.socket?.emit(event, payload);
+  }
+
+  subscribeIncident(incidentId: string, token: string, cursor: () => number): () => void {
+    const subscription = { token, cursor };
+    this.incidentSubscriptions.set(incidentId, subscription);
+    if (this.socket?.connected) {
+      this.socket.emit('IncidentSubscribe', {
+        afterSequence: cursor(),
+        incidentId,
+      });
+    }
+    return () => {
+      if (this.incidentSubscriptions.get(incidentId) !== subscription) return;
+      this.incidentSubscriptions.delete(incidentId);
+      if (this.socket?.connected) this.socket.emit('IncidentUnsubscribe');
+    };
   }
 
   /** Ref-counted: Subscribe is sent on the first handler, Unsubscribe on the last. */

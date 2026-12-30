@@ -118,6 +118,22 @@ describe('http', () => {
       expect.objectContaining({ id: marker.body.marker.id, status: 'superseded' }),
       expect.objectContaining({ label: 'Tank 2 - moved', status: 'active' }),
     ]));
+    const catchUp = await request(app.app)
+      .get(`/api/incidents/${createdA.body.incident.id}/events?after=0`)
+      .set('Authorization', `Bearer ${participantToken}`);
+    expect(catchUp.status).toBe(200);
+    expect(catchUp.body.events.map((event: { sequence: number }) => event.sequence)).toEqual(
+      catchUp.body.events.map((event: { sequence: number }) => event.sequence).slice().sort((a: number, b: number) => a - b),
+    );
+    const cursor = catchUp.body.events[0].sequence;
+    const incremental = await request(app.app)
+      .get(`/api/incidents/${createdA.body.incident.id}/events?after=${cursor}`)
+      .set('Authorization', `Bearer ${participantToken}`);
+    expect(incremental.body.events.every((event: { sequence: number }) => event.sequence > cursor)).toBe(true);
+    const invalidCursor = await request(app.app)
+      .get(`/api/incidents/${createdA.body.incident.id}/events?after=-1`)
+      .set('Authorization', `Bearer ${participantToken}`);
+    expect(invalidCursor.status).toBe(400);
 
     const message = await request(app.app)
       .post(`/api/incidents/${createdA.body.incident.id}/messages`)

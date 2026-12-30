@@ -12,7 +12,7 @@ export interface SocketDeps {
   corsOrigin: string[];
   retained: RetainedStore;
   incidentStore: IncidentStore;
-  onIncidentSnapshot?: (incidentId: string, token: string) => Promise<{
+  onIncidentSnapshot?: (incidentId: string, token: string, afterSequence: number) => Promise<{
     incident: import('@cockpit/protocol').Incident;
     eventSequence: number;
     devices: import('@cockpit/protocol').DeviceInfo[];
@@ -21,6 +21,8 @@ export interface SocketDeps {
     markers: import('@cockpit/protocol').IncidentMarker[];
     messages: import('@cockpit/protocol').IncidentMessage[];
     observations: import('@cockpit/protocol').IncidentObservation[];
+    events: import('@cockpit/protocol').IncidentEvent[];
+    summary: import('@cockpit/protocol').IncidentSummary;
   }>;
   onCommand: (cmd: Command) => Promise<CommandAck>;
   onSimStatus: (connected: boolean) => void;
@@ -40,6 +42,17 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
   const io = new Server(httpServer, { cors: { origin } });
 
   const faults = () => deps.faults?.();
+  const emitLatestIncidentEvent = (incidentId: string) => {
+    const event = deps.incidentStore.latestEvent(incidentId);
+    if (!event) return;
+    for (const socket of io.of('/').sockets.values()) {
+      if (!socket.rooms.has(`incident:${incidentId}`)) continue;
+      const token = socket.handshake.auth.participantToken;
+      if (typeof token === 'string' && deps.incidentStore.eventVisibleToParticipant(incidentId, event, token)) {
+        socket.emit(INCIDENT_EVENTS.EVENT, event);
+      }
+    }
+  };
 
   const publish = (msg: PublishMessage) => {
     const f = faults();
@@ -92,12 +105,16 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
       if (participantId) {
         deps.incidentStore.markConnected(incidentId, participantId);
         io.in(`incident:${incidentId}`).emit(INCIDENT_EVENTS.PARTICIPANTS, deps.incidentStore.get(incidentId));
+        emitLatestIncidentEvent(incidentId);
       }
-      socket.on(INCIDENT_EVENTS.SUBSCRIBE, async () => {
+      socket.on(INCIDENT_EVENTS.SUBSCRIBE, async (request?: { afterSequence?: number }) => {
         socket.join(`incident:${incidentId}`);
         try {
+          const afterSequence = Number.isSafeInteger(request?.afterSequence) && (request?.afterSequence ?? -1) >= 0
+            ? request!.afterSequence!
+            : 0;
           const snapshot = deps.onIncidentSnapshot
-            ? await deps.onIncidentSnapshot(incidentId, socket.handshake.auth.participantToken)
+            ? await deps.onIncidentSnapshot(incidentId, socket.handshake.auth.participantToken, afterSequence)
             : {
                 ...deps.incidentStore.getSnapshot(incidentId, socket.handshake.auth.participantToken),
                 devices: [],
@@ -106,6 +123,8 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
                 markers: [],
                 messages: [],
                 observations: [],
+                events: deps.incidentStore.eventsAfter(incidentId, socket.handshake.auth.participantToken, afterSequence),
+                summary: deps.incidentStore.summary(incidentId, socket.handshake.auth.participantToken),
               };
           socket.emit(INCIDENT_EVENTS.SNAPSHOT, snapshot);
           socket.emit(INCIDENT_EVENTS.DEVICES, snapshot.devices);
@@ -123,6 +142,7 @@ export function attachSocket(httpServer: HttpServer, deps: SocketDeps): SocketHu
         if (participantId) {
           deps.incidentStore.markDisconnected(incidentId, participantId);
           io.in(`incident:${incidentId}`).emit(INCIDENT_EVENTS.PARTICIPANTS, deps.incidentStore.get(incidentId));
+          emitLatestIncidentEvent(incidentId);
         }
       });
     }

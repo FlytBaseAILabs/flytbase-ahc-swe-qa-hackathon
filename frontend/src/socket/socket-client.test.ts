@@ -61,6 +61,41 @@ describe('SocketClient', () => {
     }));
   });
 
+  it('subscribes incident rooms only after connect and replays from the latest sequence on reconnect', () => {
+    const client = new SocketClient();
+    client.connect('http://x', '', { incidentId: 'incident-a', participantToken: 'token-a' });
+    let cursor = 12;
+    const off = client.subscribeIncident('incident-a', 'token-a', () => cursor);
+    expect(fake.emit).not.toHaveBeenCalled();
+
+    fake.connected = true;
+    fake.fire('connect');
+    expect(fake.emit).toHaveBeenCalledWith('IncidentSubscribe', {
+      incidentId: 'incident-a',
+      afterSequence: 12,
+    });
+
+    cursor = 18;
+    fake.connected = false;
+    fake.fire('disconnect', 'transport close');
+    fake.connected = true;
+    fake.fire('connect');
+    expect(fake.emit).toHaveBeenLastCalledWith('IncidentSubscribe', {
+      incidentId: 'incident-a',
+      afterSequence: 18,
+    });
+    off();
+  });
+
+  it('dispatches event-only listeners without ordinary topic handlers', () => {
+    const client = new SocketClient();
+    client.connect('http://x', 'org');
+    const handler = vi.fn();
+    client.onEvent('IncidentEvent', handler);
+    for (const cb of fake.anyListeners) cb('IncidentEvent', { sequence: 3 });
+    expect(handler).toHaveBeenCalledWith({ sequence: 3 });
+  });
+
   it('ref-counts Subscribe/Unsubscribe per topic and dispatches payloads', () => {
     const client = new SocketClient();
     client.connect('http://x', 'org');

@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { INCIDENT_EVENTS } from '@cockpit/protocol';
 import type {
@@ -9,6 +9,8 @@ import type {
   IncidentMarker,
   IncidentMessage,
   IncidentObservation,
+  IncidentEvent,
+  IncidentSummary,
 } from '@cockpit/protocol';
 import { apiFetch } from '../api/client';
 import { config } from '../config';
@@ -16,6 +18,7 @@ import { socketClient } from '../socket/socket-client';
 import { useTelemetryStore } from '../store/telemetry.store';
 import { TelemetryPanel } from '../components/TelemetryPanel';
 import { VideoTile } from '../components/VideoTile';
+import { classifyFreshness } from '../freshness';
 
 const CesiumMap = lazy(() => import('../components/CesiumMap').then((m) => ({ default: m.CesiumMap })));
 
@@ -43,12 +46,88 @@ export function IncidentPage() {
   const [observationLat, setObservationLat] = useState('');
   const [observationLon, setObservationLon] = useState('');
   const [observationPhoto, setObservationPhoto] = useState<string | undefined>();
+  const [timeline, setTimeline] = useState<IncidentEvent[]>([]);
+  const [summary, setSummary] = useState<IncidentSummary | null>(null);
+  const replayCursorRef = useRef(0);
+  const seenSequencesRef = useRef(new Set<number>());
+  const [socketStatus, setSocketStatus] = useState(socketClient.status);
+  const telemetryFreshness = useTelemetryStore((state) => {
+    const selectedId = state.selectedDeviceId;
+    if (!selectedId) return 'unavailable';
+    const received = state.receivedAt[selectedId];
+    const latest = received ? Math.max(...Object.values(received)) : undefined;
+    return classifyFreshness(
+      latest ? new Date(latest).toISOString() : null,
+      socketStatus === 'connected',
+      state.sourceConnected[selectedId] !== false,
+      latest !== undefined,
+      incident?.status === 'closed',
+    );
+  });
 
   const ownerToken = incidentId ? sessionStorage.getItem(`incident-owner-token:${incidentId}`) : null;
   const participantToken = incidentId ? sessionStorage.getItem(`incident-participant-token:${incidentId}`) : null;
   const inviteToken = incidentId ? sessionStorage.getItem(`incident-invite-token:${incidentId}`) : null;
   const participantId = incidentId ? sessionStorage.getItem(`incident-participant-id:${incidentId}`) : null;
   const accessToken = ownerToken || participantToken;
+
+  const applyIncidentEvent = (event: IncidentEvent) => {
+    if (!Number.isSafeInteger(event.sequence) || seenSequencesRef.current.has(event.sequence)) return;
+    seenSequencesRef.current.add(event.sequence);
+    setTimeline((current) => [...current.filter((item) => item.sequence !== event.sequence), event]
+      .sort((a, b) => a.sequence - b.sequence));
+    const payload = event.payload as Record<string, unknown>;
+    if (event.type === 'marker.created' || event.type === 'marker.updated') {
+      const marker = payload.marker as IncidentMarker;
+      setMarkers((current) => [...current.filter((item) => item.id !== marker.id), marker]
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
+    } else if (event.type === 'marker.superseded' || event.type === 'marker.closed') {
+      const markerId = payload.markerId as string;
+      setMarkers((current) => current.map((marker) => marker.id === markerId
+        ? { ...marker, status: event.type === 'marker.closed' ? 'closed' : 'superseded', updatedAt: event.serverTimestamp }
+        : marker));
+    } else if (event.type === 'message.created') {
+      const message = payload.message as IncidentMessage;
+      setMessages((current) => [...current.filter((item) => item.id !== message.id), message]);
+    } else if (event.type === 'message.acknowledged') {
+      const messageId = payload.messageId as string;
+      const acknowledgement = payload.acknowledgement as IncidentMessage['acknowledgedBy'][number];
+      setMessages((current) => current.map((message) => message.id === messageId
+        ? {
+            ...message,
+            acknowledgedBy: [
+              ...message.acknowledgedBy.filter((item) => item.participantId !== acknowledgement.participantId),
+              acknowledgement,
+            ],
+          }
+        : message));
+    } else if (event.type === 'observation.created') {
+      const observation = payload.observation as IncidentObservation;
+      setObservations((current) => [...current.filter((item) => item.id !== observation.id), observation]);
+    }
+  };
+
+  const applySnapshot = (snapshot: IncidentSocketSnapshot) => {
+    setIncident(snapshot.incident);
+    setMarkers(snapshot.markers ?? []);
+    setMessages(snapshot.messages ?? []);
+    setObservations(snapshot.observations ?? []);
+    setSummary(snapshot.summary ?? null);
+    useTelemetryStore.getState().setDevices(snapshot.devices);
+    for (const item of snapshot.telemetry) {
+      const parts = item.topic.split('/');
+      if (parts.length === 4) {
+        useTelemetryStore.getState().applyPayload(item.deviceId, parts[3] as import('@cockpit/protocol').TelemetryAttribute, item.payload);
+        useTelemetryStore.getState().setSourceConnection(item.deviceId, item.source === 'connected');
+      }
+    }
+    for (const event of snapshot.events ?? []) applyIncidentEvent(event);
+    replayCursorRef.current = Math.max(replayCursorRef.current, snapshot.eventSequence);
+  };
+
+  useEffect(() => {
+    return socketClient.onStatus(setSocketStatus);
+  }, []);
 
   useEffect(() => {
     if (!incident) return;
@@ -76,6 +155,16 @@ export function IncidentPage() {
       setError('A scoped incident token is required.');
       return;
     }
+    replayCursorRef.current = 0;
+    seenSequencesRef.current.clear();
+    useTelemetryStore.getState().reset();
+    setIncident(null);
+    setMarkers([]);
+    setMessages([]);
+    setObservations([]);
+    setTimeline([]);
+    setSummary(null);
+    setError('');
 
     const load = async () => {
       try {
@@ -83,26 +172,18 @@ export function IncidentPage() {
           `/api/incidents/${incidentId}/snapshot`,
           { token: accessToken },
         );
-        setIncident(snapshot.incident);
-        setMarkers(snapshot.markers ?? []);
-        setMessages(snapshot.messages ?? []);
-        setObservations(snapshot.observations ?? []);
-        useTelemetryStore.getState().setDevices(snapshot.devices);
-        for (const item of snapshot.telemetry) {
-          const parts = item.topic.split('/');
-          if (parts.length === 4) {
-            useTelemetryStore.getState().applyPayload(item.deviceId, parts[3] as import('@cockpit/protocol').TelemetryAttribute, item.payload);
-            useTelemetryStore.getState().setSourceConnection(item.deviceId, item.source === 'connected');
-          }
-        }
+        applySnapshot(snapshot);
       } catch (e) {
         if ((e as Error).message === 'incident has ended' || (e as Error).message === 'incident access ended') {
           try {
             const history = await apiFetch<IncidentHistory>(`/api/incidents/${incidentId}/history`, { token: accessToken });
+            useTelemetryStore.getState().reset();
             setIncident(history.incident);
             setMarkers(history.markers ?? []);
             setMessages(history.messages ?? []);
             setObservations(history.observations ?? []);
+            setSummary(history.summary ?? null);
+            for (const event of history.events) applyIncidentEvent(event);
           } catch (historyError) {
             setError((historyError as Error).message);
           }
@@ -115,19 +196,7 @@ export function IncidentPage() {
 
     socketClient.connect(config.apiUrl, '', { incidentId, participantToken: accessToken });
     const offSnapshot = socketClient.onEvent(INCIDENT_EVENTS.SNAPSHOT, (payload) => {
-      const snapshot = payload as IncidentSocketSnapshot;
-      setIncident(snapshot.incident);
-      setMarkers(snapshot.markers ?? []);
-      setMessages(snapshot.messages ?? []);
-      setObservations(snapshot.observations ?? []);
-      useTelemetryStore.getState().setDevices(snapshot.devices);
-      for (const item of snapshot.telemetry) {
-        const parts = item.topic.split('/');
-        if (parts.length === 4) {
-          useTelemetryStore.getState().applyPayload(item.deviceId, parts[3] as import('@cockpit/protocol').TelemetryAttribute, item.payload);
-          useTelemetryStore.getState().setSourceConnection(item.deviceId, item.source === 'connected');
-        }
-      }
+      applySnapshot(payload as IncidentSocketSnapshot);
     });
     const offParticipants = socketClient.onEvent(INCIDENT_EVENTS.PARTICIPANTS, (payload) => {
       setIncident(payload as Incident);
@@ -135,6 +204,7 @@ export function IncidentPage() {
     const offClosed = socketClient.onEvent(INCIDENT_EVENTS.CLOSED, (payload) => {
       setIncident((payload as { incident: Incident }).incident);
       useTelemetryStore.getState().reset();
+      socketClient.disconnect();
     });
     const offDevices = socketClient.onEvent(INCIDENT_EVENTS.DEVICES, (payload) => {
       useTelemetryStore.getState().setDevices(payload as import('@cockpit/protocol').DeviceInfo[]);
@@ -176,7 +246,10 @@ export function IncidentPage() {
       const observation = (payload as { observation: IncidentObservation }).observation;
       setObservations((current) => [...current.filter((item) => item.id !== observation.id), observation]);
     });
-    socketClient.emit(INCIDENT_EVENTS.SUBSCRIBE);
+    const offEvent = socketClient.onEvent(INCIDENT_EVENTS.EVENT, (payload) => {
+      applyIncidentEvent(payload as IncidentEvent);
+    });
+    const offRoom = socketClient.subscribeIncident(incidentId, accessToken, () => replayCursorRef.current);
 
     return () => {
       offSnapshot();
@@ -188,6 +261,8 @@ export function IncidentPage() {
       offMessage();
       offAcknowledged();
       offObservation();
+      offEvent();
+      offRoom();
       socketClient.disconnect();
     };
   }, [incidentId, accessToken]);
@@ -333,8 +408,8 @@ export function IncidentPage() {
         <button className="btn-ghost" onClick={() => navigate('/')}>Cockpit</button>
         <div>
           <h1>{incident?.title ?? 'Live incident'}</h1>
-          <span className={`incident-status incident-status-${incident?.status ?? 'active'}`} data-testid="incident-status">
-            {incident?.status === 'closed' ? 'Closed' : 'Active'}
+          <span className={`incident-status incident-status-${incident?.status ?? 'loading'}`} data-testid="incident-status">
+            {!incident ? 'Loading' : incident.status === 'closed' ? 'Closed' : 'Active'}
           </span>
           <span className="incident-elapsed" data-testid="incident-elapsed">{elapsed}</span>
         </div>
@@ -345,6 +420,35 @@ export function IncidentPage() {
 
       {error && <div className="incident-error" role="alert">{error}</div>}
       {left && <div className="incident-notice">You have left this incident. Live access has stopped.</div>}
+      <div className="incident-live-ribbon" data-testid="incident-live-ribbon">
+        <span className={`badge badge-${socketStatus === 'connected' ? 'connected' : 'disconnected'}`}>
+          Socket {socketStatus}
+        </span>
+        <span className={`freshness freshness-${telemetryFreshness}`} data-testid="incident-freshness">
+          Telemetry {telemetryFreshness}
+        </span>
+        {messages.filter((message) => message.highVisibility).slice(-1).map((message) => (
+          <strong key={message.id} className="incident-ribbon-alert">{message.body}</strong>
+        ))}
+      </div>
+
+      {summary && (
+        <section className="panel incident-summary" data-testid="incident-summary">
+          <h2>{incident?.status === 'closed' ? 'Incident summary' : 'Catch-up summary'}</h2>
+          <p>
+            Running for {Math.floor(summary.elapsedSeconds / 60)} min;
+            {' '}{summary.participantJoins + 1} participants joined;
+            {' '}{summary.participantLeaves} left;
+            {' '}{summary.activeMarkers.length} active map markers.
+          </p>
+          {summary.recentMessages.length > 0 && (
+            <p><strong>Recent update:</strong> {summary.recentMessages[summary.recentMessages.length - 1].body}</p>
+          )}
+          {summary.latestObservations.length > 0 && (
+            <p><strong>Latest observation:</strong> {summary.latestObservations[summary.latestObservations.length - 1].text}</p>
+          )}
+        </section>
+      )}
 
       {ownerToken && incident?.status === 'active' && (
         <section className="panel incident-link">
@@ -475,6 +579,7 @@ export function IncidentPage() {
               <span>{message.scope === 'broadcast' ? 'Everyone' : message.scope === 'group' ? message.groupName || 'Selected group' : 'Direct'}</span>
               {message.highVisibility && <span className="message-alert-pill">Alert</span>}
             </div>
+
             <p>{message.body}</p>
             <div className="incident-acknowledgements">
               <span>{message.acknowledgedBy.length ? `Received: ${message.acknowledgedBy.map((item) => item.participantName).join(', ')}` : 'No acknowledgements'}</span>
@@ -493,6 +598,23 @@ export function IncidentPage() {
           </section>
         ))}
       </div>
+
+      <section className="panel incident-timeline" data-testid="incident-timeline">
+        <h2>Incident timeline · {timeline.length} events</h2>
+        {timeline.length === 0 ? (
+          <p className="muted">No recorded events yet.</p>
+        ) : (
+          <ol>
+            {timeline.map((event) => (
+              <li key={event.sequence} data-testid={`incident-event-${event.sequence}`}>
+                <time dateTime={event.serverTimestamp}>{new Date(event.serverTimestamp).toLocaleTimeString()}</time>
+                <span>{event.type.replaceAll('.', ' ')}</span>
+                <small>#{event.sequence}</small>
+              </li>
+            ))}
+          </ol>
+        )}
+      </section>
 
       <div className="incident-live-grid">
         <main className="incident-map">

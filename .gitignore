@@ -6,3 +6,4 @@ dist
 docs/*.pdf
 docs/requirements.md
 docs/assignment.md
+data/
