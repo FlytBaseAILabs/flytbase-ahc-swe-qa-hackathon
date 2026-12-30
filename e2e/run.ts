@@ -33,6 +33,8 @@ interface MapProbe {
 interface IncidentParticipant {
   id: string;
   name: string;
+  joinState: 'joined' | 'left';
+  connection: 'connected' | 'disconnected';
   location?: { latitude: number; longitude: number; serverTimestamp: string };
 }
 
@@ -180,13 +182,23 @@ async function incidentSnapshot(incidentId: string, token: string): Promise<Inci
   return (await api<IncidentSnapshot>(`/api/incidents/${incidentId}/snapshot`, { token })).body;
 }
 
-async function readMapProbe(page: Page): Promise<MapProbe> {
-  const probe = await page.evaluate(() => {
+async function mapProbeIfReady(page: Page): Promise<MapProbe | null> {
+  return page.evaluate(() => {
     const e2eWindow = window as Window & { __cockpitE2EMapSnapshot?: () => MapProbe };
     return e2eWindow.__cockpitE2EMapSnapshot?.() ?? null;
   });
+}
+
+async function readMapProbe(page: Page): Promise<MapProbe> {
+  const probe = await mapProbeIfReady(page);
   assert(probe, 'read-only Cesium probe is unavailable; run the Vite development frontend');
   return probe;
+}
+
+async function incidentEventSequences(page: Page): Promise<number[]> {
+  return page.locator('[data-testid^="incident-event-"]').evaluateAll((nodes) =>
+    nodes.map((node) => Number(node.getAttribute('data-testid')?.replace('incident-event-', ''))),
+  );
 }
 
 async function mediaState(page: Page): Promise<{
@@ -375,10 +387,13 @@ async function run(): Promise<void> {
       assert(guestParticipant?.location, 'guest location is missing from API truth');
 
       const guestProbe = await waitFor(
-        () => readMapProbe(guest.page),
-        (value) => Boolean(mapEntity(value, `marker:${marker.id}`) && mapEntity(value, `participant:${guestCredentials.participantId}`)),
-        'marker and participant Cesium entities',
+        () => mapProbeIfReady(guest.page),
+        (value) => Boolean(value &&
+          mapEntity(value, `marker:${marker.id}`) &&
+          mapEntity(value, `participant:${guestCredentials.participantId}`)),
+        'guest Cesium probe with marker and participant entities',
       );
+      assert(guestProbe, 'guest Cesium probe became unavailable after readiness check');
       const renderedMarker = mapEntity(guestProbe, `marker:${marker.id}`)!;
       const renderedParticipant = mapEntity(guestProbe, `participant:${guestCredentials.participantId}`)!;
       const markerErrorMeters = coordinateErrorMeters(renderedMarker, marker);
@@ -685,34 +700,58 @@ async function run(): Promise<void> {
     await check('L3.reconnect-replay-deduplication', 3, ['FR-5.2', '§8.3', '§8.5'], async () => {
       const before = await incidentSnapshot(incidentId, ownerCredentials.ownerToken!);
       await api('/api/control/fault', { method: 'POST', body: { kind: 'socket-kick' } });
-      await waitFor(
-        () => uiSocketStatus(owner.page),
-        (status) => status === 'connected',
-        'owner socket recovery',
-        8_000,
-      );
-      await waitFor(
-        () => uiSocketStatus(guest.page),
-        (status) => status === 'connected',
-        'guest socket recovery',
-        8_000,
-      );
-      const after = await incidentSnapshot(incidentId, ownerCredentials.ownerToken!);
-      const expectedSequences = after.events.map((event) => event.sequence).sort((a, b) => a - b);
-      const sequences = await waitFor(
-        () => owner.page.locator('[data-testid^="incident-event-"]').evaluateAll((nodes) =>
-          nodes.map((node) => Number(node.getAttribute('data-testid')?.replace('incident-event-', ''))),
-        ),
-        (actual) => JSON.stringify(actual) === JSON.stringify(expectedSequences),
-        'reconnect timeline to match API event sequence',
-      );
-      assert(uniqueOrderedSequences(sequences), `owner timeline duplicated or reordered events after reconnect: ${sequences}`);
-      for (const message of after.messages) {
+      const reconnectState = await waitFor(async () => {
+        const [snapshot, ownerSocket, guestSocket, lateJoinerSocket, ownerSequences, guestSequences, lateJoinerSequences] =
+          await Promise.all([
+            incidentSnapshot(incidentId, ownerCredentials.ownerToken!),
+            uiSocketStatus(owner.page),
+            uiSocketStatus(guest.page),
+            uiSocketStatus(lateJoiner.page),
+            incidentEventSequences(owner.page),
+            incidentEventSequences(guest.page),
+            incidentEventSequences(lateJoiner.page),
+          ]);
+        const activeParticipants = snapshot.incident.participants.filter((participant) => participant.joinState === 'joined');
+        const apiEvents = snapshot.events.map(({ sequence, type }) => ({ sequence, type }));
+        const expectedSequences = apiEvents.map((event) => event.sequence).sort((a, b) => a - b);
+        const uiSequences = {
+          owner: ownerSequences,
+          guest: guestSequences,
+          lateJoiner: lateJoinerSequences,
+        };
+        return {
+          apiEvents,
+          apiEventSequence: snapshot.eventSequence,
+          participantConnections: activeParticipants.map(({ name, connection }) => ({ name, connection })),
+          socketStatuses: { owner: ownerSocket, guest: guestSocket, lateJoiner: lateJoinerSocket },
+          uiSequences,
+          messages: snapshot.messages,
+          expectedSequences,
+        };
+      }, (value) => {
+        const allConnected = Object.values(value.socketStatuses).every((status) => status === 'connected') &&
+          value.participantConnections.every((participant) => participant.connection === 'connected');
+        const allTimelinesMatch = Object.values(value.uiSequences).every((sequences) =>
+          JSON.stringify(sequences) === JSON.stringify(value.expectedSequences));
+        return allConnected && allTimelinesMatch;
+      }, 'reconnect API and all UI event sequences to match', 12_000);
+      const sequences = reconnectState.uiSequences.owner;
+      assert(uniqueOrderedSequences(sequences), `owner timeline duplicated or reordered events after reconnect: ${JSON.stringify({
+        apiEvents: reconnectState.apiEvents,
+        uiSequences: reconnectState.uiSequences,
+      })}`);
+      for (const message of reconnectState.messages) {
         const count = await owner.page.getByTestId(`incident-message-${message.id}`).count();
         assert(count <= 1, `message ${message.id} rendered ${count} times after reconnect`);
       }
-      assert(after.eventSequence >= before.eventSequence, 'event cursor moved backwards');
-      return { beforeSequence: before.eventSequence, afterSequence: after.eventSequence, renderedSequences: sequences.length };
+      assert(reconnectState.apiEventSequence >= before.eventSequence, 'event cursor moved backwards');
+      return {
+        beforeSequence: before.eventSequence,
+        afterSequence: reconnectState.apiEventSequence,
+        apiEvents: reconnectState.apiEvents,
+        uiSequences: reconnectState.uiSequences,
+        participantConnections: reconnectState.participantConnections,
+      };
     });
 
     await check('L3.closed-history-read-only', 3, ['FR-1.5', 'FR-5.3', '§8.4', '§8.5'], async () => {
