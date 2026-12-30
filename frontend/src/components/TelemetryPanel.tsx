@@ -3,6 +3,7 @@ import { TESTIDS } from '../testids';
 import { classifyFreshness, freshnessAgeMs } from '../freshness';
 import { socketClient } from '../socket/socket-client';
 import { useEffect, useState } from 'react';
+import { useInjectedBug } from '../bug-switches';
 
 const WIND_DIRS = ['N/A', 'calm', 'N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 
@@ -16,6 +17,7 @@ function windLabel(dir: number | undefined): string {
 }
 
 export function TelemetryPanel() {
+  const stalePositionBug = useInjectedBug('stale-position-live');
   const selected = useTelemetryStore((s) => s.selectedDeviceId);
   const devices = useTelemetryStore((s) => s.devices);
   const data = useTelemetryStore((s) => s.data);
@@ -66,12 +68,14 @@ export function TelemetryPanel() {
     : [];
   const positionReceivedAt = droneId ? receivedAt[droneId]?.global_position : undefined;
   const positionAgeMs = freshnessAgeMs(positionReceivedAt);
-  const freshness = classifyFreshness(
-    positionAgeMs,
-    socketConnected,
-    droneId ? sourceConnected[droneId] !== false : false,
-    !!positionReceivedAt,
-  );
+  const freshness = stalePositionBug
+    ? !positionReceivedAt ? 'unavailable' : socketConnected ? 'live' : 'disconnected'
+    : classifyFreshness(
+        positionAgeMs,
+        socketConnected,
+        droneId ? sourceConnected[droneId] !== false : false,
+        !!positionReceivedAt,
+      );
 
   return (
     <section className="panel">

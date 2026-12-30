@@ -5,6 +5,7 @@ import cors from 'cors';
 import express from 'express';
 import type { Command, CommandAck } from '@cockpit/protocol';
 import { controlRouter } from './control/router.js';
+import { BugSwitches } from './control/bug-switches.js';
 import { FaultController } from './control/faults.js';
 import { SimClient } from './control/sim-client.js';
 import { VideoController } from './control/video.js';
@@ -32,6 +33,7 @@ export function createApp(opts: AppOptions) {
   const httpServer = createServer(app);
   const retained = new RetainedStore();
   const sim = new SimClient(opts.simUrl);
+  const bugs = new BugSwitches();
   const startedAt = Date.now();
   const incidentStore = new IncidentStore(join(opts.incidentLogDir ?? join(process.cwd(), 'data', 'incidents'), 'incidents.jsonl'));
   let simConnected = false;
@@ -148,7 +150,7 @@ export function createApp(opts: AppOptions) {
     }
   });
 
-  app.use('/api/control', controlRouter(sim, video, faults));
+  app.use('/api/control', controlRouter(sim, video, faults, bugs));
   app.use('/api/incidents', incidentRouter(
     incidentStore,
     hub.io,
@@ -161,5 +163,5 @@ export function createApp(opts: AppOptions) {
   app.use('/dashboard', express.static(publicDir));
   app.get('/', (_req, res) => res.redirect('/dashboard'));
 
-  return { app, httpServer, io: hub.io, publish: hub.publish, sim, video, retained, faults, incidentStore };
+  return { app, httpServer, io: hub.io, publish: hub.publish, sim, video, retained, faults, bugs, incidentStore };
 }

@@ -2,6 +2,7 @@ import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { INCIDENT_EVENTS } from '@cockpit/protocol';
 import type {
+  DeviceInfo,
   Incident,
   IncidentHistory,
   IncidentSocketSnapshot,
@@ -13,6 +14,7 @@ import type {
   IncidentSummary,
 } from '@cockpit/protocol';
 import { apiFetch } from '../api/client';
+import { useInjectedBug } from '../bug-switches';
 import { config } from '../config';
 import { socketClient } from '../socket/socket-client';
 import { useTelemetryStore } from '../store/telemetry.store';
@@ -23,6 +25,10 @@ import { classifyFreshness, freshnessAgeMs } from '../freshness';
 const CesiumMap = lazy(() => import('../components/CesiumMap').then((m) => ({ default: m.CesiumMap })));
 
 export function IncidentPage() {
+  const duplicateMarkersBug = useInjectedBug('duplicate-markers-after-reconnect');
+  const outOfOrderTimelineBug = useInjectedBug('out-of-order-timeline');
+  const stalePositionBug = useInjectedBug('stale-position-live');
+  const telemetrySwapBug = useInjectedBug('telemetry-swapped-between-drones');
   const { incidentId } = useParams();
   const navigate = useNavigate();
   const [incident, setIncident] = useState<Incident | null>(null);
@@ -50,6 +56,9 @@ export function IncidentPage() {
   const [summary, setSummary] = useState<IncidentSummary | null>(null);
   const replayCursorRef = useRef(0);
   const seenSequencesRef = useRef(new Set<number>());
+  const hasConnectedRef = useRef(false);
+  const disconnectedAfterConnectRef = useRef(false);
+  const reconnectedRef = useRef(false);
   const [socketStatus, setSocketStatus] = useState(socketClient.status);
   const telemetryFreshness = useTelemetryStore((state) => {
     const selectedId = state.selectedDeviceId;
@@ -57,6 +66,10 @@ export function IncidentPage() {
     const selected = state.devices.find((device) => device.id === selectedId);
     const droneId = selected?.type === 'drone' ? selected.id : selected?.droneId;
     const positionReceivedAt = droneId ? state.receivedAt[droneId]?.global_position : undefined;
+    if (stalePositionBug) {
+      if (!positionReceivedAt) return 'unavailable';
+      return socketStatus === 'connected' ? 'live' : 'disconnected';
+    }
     return classifyFreshness(
       freshnessAgeMs(positionReceivedAt),
       socketStatus === 'connected',
@@ -66,17 +79,37 @@ export function IncidentPage() {
     );
   });
 
+  useEffect(() => {
+    if (socketStatus === 'connected') {
+      if (hasConnectedRef.current && disconnectedAfterConnectRef.current) reconnectedRef.current = true;
+      hasConnectedRef.current = true;
+      disconnectedAfterConnectRef.current = false;
+    } else if (hasConnectedRef.current) {
+      disconnectedAfterConnectRef.current = true;
+    }
+  }, [socketStatus]);
+
   const ownerToken = incidentId ? sessionStorage.getItem(`incident-owner-token:${incidentId}`) : null;
   const participantToken = incidentId ? sessionStorage.getItem(`incident-participant-token:${incidentId}`) : null;
   const inviteToken = incidentId ? sessionStorage.getItem(`incident-invite-token:${incidentId}`) : null;
   const participantId = incidentId ? sessionStorage.getItem(`incident-participant-id:${incidentId}`) : null;
   const accessToken = ownerToken || participantToken;
 
+  const telemetryTargetDeviceId = (deviceId: string, devices: DeviceInfo[]): string => {
+    if (!telemetrySwapBug) return deviceId;
+    const pair = devices.filter((device) => device.type === 'drone').slice(0, 2).map((device) => device.id);
+    if (deviceId === pair[0]) return pair[1] ?? deviceId;
+    if (deviceId === pair[1]) return pair[0] ?? deviceId;
+    return deviceId;
+  };
+
   const applyIncidentEvent = (event: IncidentEvent) => {
     if (!Number.isSafeInteger(event.sequence) || seenSequencesRef.current.has(event.sequence)) return;
     seenSequencesRef.current.add(event.sequence);
-    setTimeline((current) => [...current.filter((item) => item.sequence !== event.sequence), event]
-      .sort((a, b) => a.sequence - b.sequence));
+    setTimeline((current) => {
+      const next = [...current.filter((item) => item.sequence !== event.sequence), event];
+      return outOfOrderTimelineBug ? next : next.sort((a, b) => a.sequence - b.sequence);
+    });
     const payload = event.payload as Record<string, unknown>;
     if (event.type === 'marker.created' || event.type === 'marker.updated') {
       const marker = payload.marker as IncidentMarker;
@@ -110,7 +143,12 @@ export function IncidentPage() {
 
   const applySnapshot = (snapshot: IncidentSocketSnapshot) => {
     setIncident(snapshot.incident);
-    setMarkers(snapshot.markers ?? []);
+    const snapshotMarkers = snapshot.markers ?? [];
+    const activeMarker = snapshotMarkers.find((marker) => marker.status === 'active');
+    const displayedMarkers = duplicateMarkersBug && reconnectedRef.current && activeMarker
+      ? [...snapshotMarkers, { ...activeMarker, id: `${activeMarker.id}-replay-copy` }]
+      : snapshotMarkers;
+    setMarkers(displayedMarkers);
     setMessages(snapshot.messages ?? []);
     setObservations(snapshot.observations ?? []);
     setSummary(snapshot.summary ?? null);
@@ -118,11 +156,15 @@ export function IncidentPage() {
     for (const item of snapshot.telemetry) {
       const parts = item.topic.split('/');
       if (parts.length === 4) {
-        useTelemetryStore.getState().applyPayload(item.deviceId, parts[3] as import('@cockpit/protocol').TelemetryAttribute, item.payload, item.serverAgeMs);
-        useTelemetryStore.getState().setSourceConnection(item.deviceId, item.source === 'connected');
+        const deviceId = telemetryTargetDeviceId(item.deviceId, snapshot.devices);
+        useTelemetryStore.getState().applyPayload(deviceId, parts[3] as import('@cockpit/protocol').TelemetryAttribute, item.payload, item.serverAgeMs);
+        useTelemetryStore.getState().setSourceConnection(deviceId, item.source === 'connected');
       }
     }
-    for (const event of snapshot.events ?? []) applyIncidentEvent(event);
+    const snapshotEvents = snapshot.events ?? [];
+    for (const event of outOfOrderTimelineBug ? [...snapshotEvents].reverse() : snapshotEvents) {
+      applyIncidentEvent(event);
+    }
     replayCursorRef.current = Math.max(replayCursorRef.current, snapshot.eventSequence);
   };
 
@@ -213,13 +255,14 @@ export function IncidentPage() {
     const offTelemetry = socketClient.onEvent(INCIDENT_EVENTS.TELEMETRY, (payload) => {
       const update = payload as IncidentLiveUpdate & { deviceId?: string; attribute?: string };
       if (!update.deviceId || !update.attribute) return;
+      const deviceId = telemetryTargetDeviceId(update.deviceId, useTelemetryStore.getState().devices);
       useTelemetryStore.getState().applyPayload(
-        update.deviceId,
+        deviceId,
         update.attribute as import('@cockpit/protocol').TelemetryAttribute,
         update.payload,
         update.serverAgeMs,
       );
-      useTelemetryStore.getState().setSourceConnection(update.deviceId, update.source === 'connected');
+      useTelemetryStore.getState().setSourceConnection(deviceId, update.source === 'connected');
     });
     const offMarker = socketClient.onEvent(INCIDENT_EVENTS.MARKER, (payload) => {
       const marker = (payload as { marker: IncidentMarker }).marker;

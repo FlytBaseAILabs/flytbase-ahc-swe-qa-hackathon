@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { useTelemetryStore } from '../store/telemetry.store';
 import { TESTIDS } from '../testids';
 import { playWhep, type WhepState } from './whep';
+import { useInjectedBug } from '../bug-switches';
 
 export function VideoTile() {
+  const frozenVideoBug = useInjectedBug('frozen-video-live');
   const selected = useTelemetryStore((s) => s.selectedDeviceId);
   const devices = useTelemetryStore((s) => s.devices);
   const device = devices.find((d) => d.id === selected);
@@ -22,7 +24,7 @@ export function VideoTile() {
 
   const label = !enabled
     ? 'unavailable'
-    : state === 'playing'
+    : state === 'playing' || frozenVideoBug
       ? 'live'
       : 'disconnected';
 

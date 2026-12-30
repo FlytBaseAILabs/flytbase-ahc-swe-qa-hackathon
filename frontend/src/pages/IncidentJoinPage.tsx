@@ -2,8 +2,10 @@ import { useState, type FormEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import type { IncidentJoinResponse } from '@cockpit/protocol';
 import { apiFetch } from '../api/client';
+import { useInjectedBug } from '../bug-switches';
 
 export function IncidentJoinPage() {
+  const doubleJoinBug = useInjectedBug('double-join');
   const { incidentId, inviteToken } = useParams();
   const navigate = useNavigate();
   const [name, setName] = useState('');
@@ -57,7 +59,7 @@ export function IncidentJoinPage() {
           />
         </label>
         {error && <div className="incident-error" role="alert">{error}</div>}
-        <button className="btn btn-primary" disabled={joining} type="submit" data-testid="incident-join">
+        <button className="btn btn-primary" disabled={joining && !doubleJoinBug} type="submit" data-testid="incident-join">
           {joining ? 'Joining...' : 'Join incident'}
         </button>
       </form>

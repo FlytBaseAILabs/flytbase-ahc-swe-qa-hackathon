@@ -60,6 +60,20 @@ describe('http', () => {
     expect((await request(app.app).post('/api/control/command').send({ deviceId: 'drone-1', type: 'takeoff' })).status).toBe(502);
   });
 
+  it('keeps injected bugs off by default and switches them independently of environment faults', async () => {
+    expect((await request(app.app).get('/api/control/bugs')).body).toEqual({ bugs: [] });
+    expect((await request(app.app).post('/api/control/bugs').send({
+      kind: 'double-join',
+      enabled: true,
+    })).body).toEqual({ bugs: ['double-join'] });
+    expect((await request(app.app).get('/api/control/fault')).body.faults).toEqual([]);
+    expect((await request(app.app).post('/api/control/bugs').send({
+      kind: 'not-a-bug',
+      enabled: true,
+    })).status).toBe(400);
+    expect((await request(app.app).delete('/api/control/bugs')).body).toEqual({ bugs: [] });
+  });
+
   it('creates scoped incidents, joins guests, isolates them, and closes live access', async () => {
     const createdA = await request(app.app).post('/api/incidents').send({
       title: 'Warehouse Fire',

@@ -200,6 +200,28 @@ export const FAULT_KINDS: FaultKind[] = [
   'video-flicker',
 ];
 
+export type InjectedBugKind =
+  | 'double-join'
+  | 'frozen-video-live'
+  | 'stale-position-live'
+  | 'telemetry-swapped-between-drones'
+  | 'duplicate-markers-after-reconnect'
+  | 'out-of-order-timeline';
+
+export const INJECTED_BUG_KINDS: InjectedBugKind[] = [
+  'double-join',
+  'frozen-video-live',
+  'stale-position-live',
+  'telemetry-swapped-between-drones',
+  'duplicate-markers-after-reconnect',
+  'out-of-order-timeline',
+];
+
+export interface InjectedBugRequest {
+  kind: InjectedBugKind;
+  enabled: boolean;
+}
+
 export interface FaultRequest {
   kind: FaultKind;
   /** Video faults only: one drone, or every drone when omitted. */

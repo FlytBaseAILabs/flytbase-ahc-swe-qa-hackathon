@@ -224,6 +224,42 @@ async function mediaState(page: Page): Promise<{
   });
 }
 
+async function waitForFrozenVideoObservation(page: Page, stableForMs: number, timeoutMs: number): Promise<{
+  label: string;
+  media: Awaited<ReturnType<typeof mediaState>>;
+  stableForMs: number;
+}> {
+  const deadline = Date.now() + timeoutMs;
+  let previousFrameCount: number | undefined;
+  let unchangedSince = Date.now();
+  let latest: {
+    label: string;
+    media: Awaited<ReturnType<typeof mediaState>>;
+    stableForMs: number;
+  } | undefined;
+
+  while (Date.now() < deadline) {
+    const [label, media] = await Promise.all([
+      page.getByTestId('video-state').innerText(),
+      mediaState(page),
+    ]);
+    const sampledAt = Date.now();
+    if (media.totalVideoFrames !== previousFrameCount) {
+      previousFrameCount = media.totalVideoFrames;
+      unchangedSince = sampledAt;
+    }
+    latest = {
+      label: label.trim().toLowerCase(),
+      media,
+      stableForMs: sampledAt - unchangedSince,
+    };
+    if (latest.stableForMs >= stableForMs && latest.label !== 'live') return latest;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+
+  throw new Error(`Timed out waiting for frozen video frames and a non-live label; last value: ${JSON.stringify(latest)}`);
+}
+
 function parseDisplayedNumber(value: string | null): number | undefined {
   if (!value) return undefined;
   const parsed = Number.parseFloat(value.replace(/[^\d.-]/g, ''));
@@ -332,7 +368,28 @@ async function run(): Promise<void> {
     await guest.page.goto(new URL(`/join/${incidentId}/${ownerCredentials.inviteToken}`, BASE_URL).toString());
     await guest.page.getByTestId('incident-name').fill('E2E Guest');
     await guest.page.getByTestId('incident-role').fill('Responder');
-    await guest.page.getByTestId('incident-join').click();
+    let joinRequestCount = 0;
+    guest.page.on('request', (request) => {
+      if (request.method() === 'POST' &&
+        new URL(request.url()).pathname === `/api/incidents/${incidentId}/join`) {
+        joinRequestCount += 1;
+      }
+    });
+    await guest.page.route('**/api/incidents/*/join', async (route) => {
+      const request = route.request();
+      if (request.method() === 'POST' &&
+        new URL(request.url()).pathname === `/api/incidents/${incidentId}/join`) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+      await route.continue();
+    });
+    const joinButton = guest.page.getByTestId('incident-join');
+    const joinBounds = await joinButton.boundingBox();
+    assert(joinBounds, 'join button is not visible for the double-click test');
+    const clickX = joinBounds.x + joinBounds.width / 2;
+    const clickY = joinBounds.y + joinBounds.height / 2;
+    await guest.page.mouse.click(clickX, clickY);
+    await guest.page.mouse.click(clickX, clickY);
     await guest.page.waitForURL(new RegExp(`/incident/${incidentId}$`));
     const guestCredentials = await guest.page.evaluate((id) => ({
       participantId: sessionStorage.getItem(`incident-participant-id:${id}`),
@@ -352,14 +409,30 @@ async function run(): Promise<void> {
     });
 
     await check('L1.owner-guest-join', 1, ['FR-1.1', 'FR-1.3', 'FR-1.4'], async () => {
-      const snapshot = await incidentSnapshot(incidentId, ownerCredentials.ownerToken!);
-      assert(snapshot.incident.participants.some((item) => item.id === guestCredentials.participantId), 'guest is absent from API participant state');
+      const joinState = await waitFor(async () => {
+        const snapshot = await incidentSnapshot(incidentId, ownerCredentials.ownerToken!);
+        const matchingGuests = snapshot.incident.participants.filter((item) => item.name === 'E2E Guest');
+        return { snapshot, matchingGuests };
+      }, (value) => value.matchingGuests.length === joinRequestCount, 'every double-click join request to reach API state');
+      const { snapshot, matchingGuests } = joinState;
+      assert(joinRequestCount === 1 && matchingGuests.length === 1 && snapshot.incident.participants.length === 2,
+        `double-click join did not create exactly one guest: ${JSON.stringify({
+          joinRequestCount,
+          matchingGuestIds: matchingGuests.map((participant) => participant.id),
+          participants: snapshot.incident.participants.map(({ id, name }) => ({ id, name })),
+        })}`);
+      assert(matchingGuests[0]?.id === guestCredentials.participantId, 'guest session is not the single participant recorded by the API');
       await waitFor(
         () => owner.page.getByTestId(`incident-participant-${guestCredentials.participantId}`).count(),
         (count) => count === 1,
         'guest participant in owner UI',
       );
-      return { participantCount: snapshot.incident.participants.length, guestId: guestCredentials.participantId };
+      return {
+        participantCount: snapshot.incident.participants.length,
+        guestId: guestCredentials.participantId,
+        joinRequestCount,
+        matchingGuestIds: matchingGuests.map((participant) => participant.id),
+      };
     });
 
     const markerLabel = `E2E marker ${startedAt.getTime()}`;
@@ -442,6 +515,56 @@ async function run(): Promise<void> {
       return { droneId, expectedBattery, uiBattery: uiBattery.percent, displayedBattery, mapErrorMeters };
     });
 
+    await check('L2.telemetry-drone-attribution', 2, ['FR-3.1', 'FR-3.2'], async () => {
+      const truth = (await api<ControlState>('/api/control/state')).body;
+      const droneIds = Object.keys(truth.drones).slice(0, 2);
+      assert(droneIds.length === 2, `two drones are required to verify telemetry ownership; found ${droneIds.length}`);
+      const snapshot = await incidentSnapshot(incidentId, ownerCredentials.ownerToken!);
+      const probe = await waitFor(
+        () => readMapProbe(owner.page),
+        (value) => droneIds.every((id) => value.telemetry[id]?.global_position && mapEntity(value, id)),
+        'both drone telemetry records and map entities',
+      );
+      const comparisons = droneIds.map((id) => {
+        const apiItem = telemetryItem(snapshot, id, 'global_position');
+        const apiPosition = apiItem?.payload.position as { latitude?: unknown; longitude?: unknown } | undefined;
+        const uiPayload = probe.telemetry[id]?.global_position as {
+          position?: { latitude?: unknown; longitude?: unknown };
+        } | undefined;
+        const uiPosition = uiPayload?.position;
+        const simulatorPosition = truth.drones[id];
+        const renderedDrone = mapEntity(probe, id);
+        const toCoordinate = (position: { latitude?: unknown; longitude?: unknown } | undefined, source: string) => {
+          assert(position && typeof position.latitude === 'number' && typeof position.longitude === 'number',
+            `${id} ${source} has no valid global position`);
+          return { latitude: position.latitude, longitude: position.longitude };
+        };
+        const apiCoordinate = toCoordinate(apiPosition, 'API truth');
+        const uiCoordinate = toCoordinate(uiPosition, 'UI telemetry');
+        assert(simulatorPosition && renderedDrone, `${id} simulator or map state is missing`);
+        return {
+          droneId: id,
+          apiPosition: apiCoordinate,
+          uiPosition: uiCoordinate,
+          simulatorPosition: { latitude: simulatorPosition.latitude, longitude: simulatorPosition.longitude },
+          renderedPosition: { latitude: renderedDrone.latitude, longitude: renderedDrone.longitude },
+          uiErrorMeters: coordinateErrorMeters(uiCoordinate, apiCoordinate),
+          apiSimulatorErrorMeters: coordinateErrorMeters(apiCoordinate, simulatorPosition),
+          mapErrorMeters: coordinateErrorMeters(renderedDrone, apiCoordinate),
+        };
+      });
+      const pairSeparationMeters = coordinateErrorMeters(comparisons[0].apiPosition, comparisons[1].apiPosition);
+      assert(pairSeparationMeters > 100,
+        `test drones are not separated enough to distinguish attribution: ${pairSeparationMeters.toFixed(1)}m`);
+      for (const comparison of comparisons) {
+        assert(comparison.apiSimulatorErrorMeters < 100,
+          `${comparison.droneId} API position differs from simulator truth: ${JSON.stringify(comparison)}`);
+        assert(comparison.uiErrorMeters < 100 && comparison.mapErrorMeters < 100,
+          `${comparison.droneId} telemetry is attributed to the wrong drone: ${JSON.stringify(comparison)}`);
+      }
+      return { comparisons, pairSeparationMeters };
+    });
+
     await check('L2.video-frame-alignment', 2, ['FR-3.3', '§8.1'], async () => {
       const snapshot = await incidentSnapshot(incidentId, ownerCredentials.ownerToken!);
       const video = telemetryItem(snapshot, droneId, 'video')?.payload as { enabled?: boolean } | undefined;
@@ -498,15 +621,9 @@ async function run(): Promise<void> {
         body: { kind: 'video-freeze', deviceId: droneId, seconds: 12 },
       });
       injectedFaults.add(`video-freeze:${droneId}`);
-      await waitFor(
-        () => owner.page.getByTestId('video-state').innerText(),
-        (value) => value.trim().toLowerCase() !== 'live',
-        'video tile to stop claiming live during a frozen stream',
-        8_000,
-      );
-      const frozenState = (await owner.page.getByTestId('video-state').innerText()).trim().toLowerCase();
-      assert(frozenState !== 'live', 'frozen video is still labelled live');
-      const frozenAt = await mediaState(owner.page);
+      const frozenObservation = await waitForFrozenVideoObservation(owner.page, 3_000, 10_000);
+      const frozenState = frozenObservation.label;
+      const frozenAt = frozenObservation.media;
       await new Promise((resolve) => setTimeout(resolve, 1_000));
       const frozenAfter = await mediaState(owner.page);
       assert(frozenAfter.totalVideoFrames === frozenAt.totalVideoFrames,
@@ -519,7 +636,17 @@ async function run(): Promise<void> {
         'video recovery after clearing freeze',
         12_000,
       );
-      return { initialLabel: liveLabel.trim().toLowerCase(), frozenState, before, frozenAt, frozenAfter, recoveredLabel: 'live', faultKind: 'video-freeze', deviceId: droneId };
+      return {
+        initialLabel: liveLabel.trim().toLowerCase(),
+        frozenState,
+        before,
+        frozenAt,
+        frozenStableForMs: frozenObservation.stableForMs,
+        frozenAfter,
+        recoveredLabel: 'live',
+        faultKind: 'video-freeze',
+        deviceId: droneId,
+      };
     });
 
     await check('L2.telemetry-freshness-transitions', 2, ['FR-3.2', '§8.1'], async () => {
@@ -685,16 +812,22 @@ async function run(): Promise<void> {
       assert(marker && message, 'late-join API snapshot omitted prior marker or message');
       assert(await lateJoiner.page.getByTestId(`incident-message-${message.id}`).count() === 1,
         'late joiner did not render the prior message exactly once');
-      const expectedSequences = snapshot.events.map((event) => event.sequence).sort((a, b) => a - b);
-      const sequences = await waitFor(
-        () => lateJoiner.page.locator('[data-testid^="incident-event-"]').evaluateAll((nodes) =>
-          nodes.map((node) => Number(node.getAttribute('data-testid')?.replace('incident-event-', ''))),
-        ),
-        (actual) => JSON.stringify(actual) === JSON.stringify(expectedSequences),
+      const apiEvents = snapshot.events.map(({ sequence, type }) => ({ sequence, type }));
+      const expectedSequences = apiEvents.map((event) => event.sequence).sort((a, b) => a - b);
+      const timelineState = await waitFor(
+        async () => ({ apiEvents, uiSequences: await incidentEventSequences(lateJoiner.page) }),
+        (value) => JSON.stringify(value.uiSequences) === JSON.stringify(expectedSequences),
         'late-join timeline to match API event sequence',
       );
+      const sequences = timelineState.uiSequences;
       assert(uniqueOrderedSequences(sequences), `late-join timeline is duplicated or out of order: ${sequences}`);
-      return { markerId: marker.id, messageId: message.id, timelineEventCount: sequences.length };
+      return {
+        markerId: marker.id,
+        messageId: message.id,
+        timelineEventCount: sequences.length,
+        apiEvents: timelineState.apiEvents,
+        uiSequences: timelineState.uiSequences,
+      };
     });
 
     await check('L3.reconnect-replay-deduplication', 3, ['FR-5.2', '§8.3', '§8.5'], async () => {
@@ -726,6 +859,7 @@ async function run(): Promise<void> {
           socketStatuses: { owner: ownerSocket, guest: guestSocket, lateJoiner: lateJoinerSocket },
           uiSequences,
           messages: snapshot.messages,
+          markers: snapshot.markers,
           expectedSequences,
         };
       }, (value) => {
@@ -740,6 +874,22 @@ async function run(): Promise<void> {
         apiEvents: reconnectState.apiEvents,
         uiSequences: reconnectState.uiSequences,
       })}`);
+      const expectedMarkerIds = reconnectState.markers
+        .filter((marker) => marker.status === 'active')
+        .map((marker) => `marker:${marker.id}`)
+        .sort();
+      const mapProbe = await waitFor(
+        () => mapProbeIfReady(owner.page),
+        (value) => Boolean(value && expectedMarkerIds.every((id) => value.entities.some((entity) => entity.id === id))),
+        'active API markers to appear on the map after reconnect',
+      );
+      assert(mapProbe, 'map probe became unavailable after reconnect');
+      const renderedMarkerIds = mapProbe.entities
+        .filter((entity) => entity.id.startsWith('marker:'))
+        .map((entity) => entity.id)
+        .sort();
+      assert(JSON.stringify(renderedMarkerIds) === JSON.stringify(expectedMarkerIds),
+        `rendered markers differ from API after reconnect: ${JSON.stringify({ expectedMarkerIds, renderedMarkerIds })}`);
       for (const message of reconnectState.messages) {
         const count = await owner.page.getByTestId(`incident-message-${message.id}`).count();
         assert(count <= 1, `message ${message.id} rendered ${count} times after reconnect`);
@@ -750,6 +900,7 @@ async function run(): Promise<void> {
         afterSequence: reconnectState.apiEventSequence,
         apiEvents: reconnectState.apiEvents,
         uiSequences: reconnectState.uiSequences,
+        markerIds: renderedMarkerIds,
         participantConnections: reconnectState.participantConnections,
       };
     });

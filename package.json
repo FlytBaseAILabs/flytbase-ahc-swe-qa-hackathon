@@ -17,6 +17,7 @@
     "test:e2e-runner": "tsx --test e2e/oracles.test.ts",
     "typecheck:e2e": "tsc --noEmit -p e2e/tsconfig.json",
     "e2e": "tsx e2e/run.ts",
+    "e2e:bug-campaign": "tsx e2e/bug-campaign.ts",
     "e2e:install": "playwright install chromium"
   },
   "devDependencies": {
