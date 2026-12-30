@@ -7,3 +7,4 @@ docs/*.pdf
 docs/requirements.md
 docs/assignment.md
 data/
+artifacts/e2e/

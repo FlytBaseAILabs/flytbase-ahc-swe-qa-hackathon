@@ -174,19 +174,34 @@ time, not text arrival order.
 
 ## 8. Testing system
 
-The testing system has four layers:
+The Phase 6 runner is `npm run e2e` (`e2e/run.ts`). It expects the backend,
+simulator, MediaMTX, and Vite frontend to be running. `BASE_URL` and `API_URL`
+can override `http://127.0.0.1:5173` and `http://127.0.0.1:4000`. It uses one
+headless Chromium instance with isolated owner, guest, and late-joiner browser
+contexts, then serially checks:
 
-1. deterministic Vitest unit/API tests;
-2. browser end-to-end scripts for responsive UI and complete journeys;
-3. multi-session browser agents and direct Socket.IO/API checks for ordering,
-   replay, isolation, and geospatial/video consistency;
-4. fault injection for socket refusal/drop/delay, simulator loss, and video freeze,
-   plus switchable realistic application bugs.
+- Level 1: the owner/guest journey and phone-width layout;
+- Level 2: telemetry and map coordinates against `/api/control/state`, incident
+  snapshots against rendered telemetry, and decoded video frame progress against
+  simulator video state;
+- Level 3: cross-incident and organization-data denial, delayed/dropped telemetry,
+  video freeze, reconnect replay/deduplication, late-join catch-up, and closed
+  read-only history.
 
-Correct behavior is defined from requirements: exact incident scope, sequence
-ordering, server timestamps, acknowledgment state, freshness, and closed-record
-read-only behavior. The runner reports evidence (screenshots, traces, API responses,
-event sequences) rather than only pass/fail text.
+The freshness oracle is implemented separately from the frontend helper. It uses
+source/API timestamps, simulator values, connection state, and independent
+thresholds documented in the JSON report. A development-only, opt-in Cesium probe
+returns actual rendered entity coordinates and UI telemetry state so the runner
+can compare them with external simulator/API truth; it is enabled only in browser
+contexts created by the runner. The runner refuses to start while existing faults
+are active, records every injected fault, clears those faults in cleanup, closes
+incidents it created, and reports `healthy` only when assertions and cleanup pass.
+
+`npm run e2e:install` installs Chromium. Reports and bounded screenshots are
+written under `artifacts/e2e/<timestamp>/`; raw traces are intentionally omitted
+because browser traces can retain scoped bearer tokens. `E2E_OUTPUT_DIR` can
+choose another directory. `npm test` also exercises the pure oracle tests, and
+`npm run typecheck` checks the runner in addition to the four workspaces.
 
 ## 9. What to cut if time runs short
 

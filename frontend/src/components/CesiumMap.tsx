@@ -36,6 +36,20 @@ const PITCH_2D = -Cesium.Math.PI_OVER_TWO;
 const PITCH_3D = Cesium.Math.toRadians(-45);
 export type MapView = '2d' | '3d';
 
+interface E2EMapSnapshot {
+  entities: Array<{ id: string; latitude: number; longitude: number }>;
+  telemetry: Record<string, unknown>;
+  receivedAt: Record<string, Record<string, number>>;
+  sourceConnected: Record<string, boolean>;
+  selectedDeviceId: string | null;
+}
+
+declare global {
+  interface Window {
+    __cockpitE2EMapSnapshot?: () => E2EMapSnapshot;
+  }
+}
+
 function dockIcon(online: boolean, selected: boolean): string {
   if (online) return selected ? DOCK_ICON.onlineSelected : DOCK_ICON.onlineUnselected;
   return selected ? DOCK_ICON.offlineSelected : DOCK_ICON.offlineUnselected;
@@ -438,6 +452,28 @@ export function CesiumMap({
 
     const viewer = new Cesium.Viewer(container, viewerOptions());
     viewerRef.current = viewer;
+    const exposeE2EProbe = import.meta.env.DEV && sessionStorage.getItem('cockpit-e2e') === '1';
+    if (exposeE2EProbe) {
+      window.__cockpitE2EMapSnapshot = () => {
+        const state = useTelemetryStore.getState();
+        return {
+          entities: viewer.entities.values.flatMap((entity) => {
+            const position = entity.position?.getValue(Cesium.JulianDate.now());
+            if (!position) return [];
+            const cartographic = Cesium.Cartographic.fromCartesian(position, viewer.scene.globe.ellipsoid);
+            return [{
+              id: String(entity.id),
+              latitude: Cesium.Math.toDegrees(cartographic.latitude),
+              longitude: Cesium.Math.toDegrees(cartographic.longitude),
+            }];
+          }),
+          telemetry: state.data,
+          receivedAt: state.receivedAt,
+          sourceConnected: state.sourceConnected,
+          selectedDeviceId: state.selectedDeviceId,
+        };
+      };
+    }
     tuneScene(viewer);
     void applyTerrain(viewer, config.mapTerrain);
     const ground = new Map<string, number>();
@@ -465,6 +501,7 @@ export function CesiumMap({
       unsubscribe();
       handler.destroy();
       viewerRef.current = null;
+      if (exposeE2EProbe) delete window.__cockpitE2EMapSnapshot;
       viewer.destroy();
     };
   }, []);
