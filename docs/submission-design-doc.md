@@ -1,70 +1,129 @@
-# Live Incident Response — Submission Design
+# Live Incident Response: Submission Design
 
-## Architecture
+## 1. How I structured the build and directed the agents
 
-Docker Compose runs the Express/Socket.IO backend, deterministic drone simulator,
-and MediaMTX video service. A Vite-served React/TypeScript frontend uses Cesium
-for the shared incident map. The backend owns incident-scoped access, REST
-snapshots, Socket.IO rooms, and the persisted append-only event log (per-incident
-sequence plus server timestamp). Playwright drives isolated owner, guest, and
-late-joiner browser contexts against the running stack.
+I used numbered phases. Each agent received one phase, requirement IDs,
+allowed files, and expected evidence. I reviewed the result before starting the
+next phase. I did not accept one whole-product answer.
 
-## Test harness: independent evidence
+The build moved from incident access and data, to map and telemetry, to
+communication, replay, recovery, and testing. I directed changes toward
+independent evidence, diagnostics, and explicit stale states.
 
-The runner reports requirement-linked checks in three levels:
+## 2. Product architecture and main simplifications
 
-- **L1 — entry and usability:** owner/guest join is exactly once; the room fits a
-  390 px viewport.
-- **L2 — live operational picture:** telemetry and rendered drone coordinates
-  match simulator/control API truth; decoded video frames advance when live and
-  stop when frozen; independent freshness thresholds verify live, delayed,
-  stale, and disconnected transitions.
-- **L3 — coordination and recovery:** shared marker/message, cross-incident and
-  organization-data denial, late-join timeline, reconnect replay/deduplication,
-  and closed read-only history.
+Express and Socket.IO provide the backend. It owns incidents, participants,
+markers, messages, freshness, and an append-only event log. The simulator
+publishes drone data. React and Cesium show the map. MediaMTX serves video.
 
-DOM assertions alone can pass while the product is wrong. The oracle compares
-rendered telemetry/map coordinates to simulator and incident API values, checks
-freshness from server age plus monotonic elapsed time (not the UI helper), and
-checks actual decoded video frame counts rather than a “live” label or advancing
-media clock. The opt-in Cesium probe exposes rendered entity coordinates and
-store state for comparison; it is an observation channel, not the oracle.
+I kept name-only joins and scoped invite links. I used no accounts or database.
+The JSON Lines event log is enough for demo replay and restart, but not
+distributed or durable storage. I kept the starter cockpit and added incident
+boundaries and sequence catch-up.
 
-## Defects versus test races
+## 3. Testing system architecture and how it decides correct behaviour
 
-**Product defects fixed.** During a video freeze, `currentTime` advanced although
-decoded frames stopped at 66. The UI had treated metadata age/socket state as
-evidence of a stale stream; it now tracks decoded-frame progress and stall state.
-For telemetry, a run showed “delayed” at 11,067 ms and the UI/oracle used
-different timestamp bases; unrelated telemetry could also make an old position
-look fresh. The backend now supplies `serverAgeMs`, both sides advance it with a
-monotonic clock, and position freshness follows `global_position` updates.
-Thresholds remain 3 s to delayed and 10 s to stale; the healthy run observed
-stale at 11,046 ms.
+Vitest covers backend, simulator, frontend helpers, protocol, and pure oracles.
+Playwright runs isolated owner, guest, and late-joiner contexts. The E2E runner
+reads API and simulator truth.
 
-**Harness races fixed.** Headless WHEP playback needs startup time, so video
-checks wait for a live label and decoded frames before fault injection. The
-guest’s Cesium probe can initialize after the page; the marker check waits for
-the probe and both expected entities. Reconnect checks previously sampled while
-three members were still reconnecting; they now wait for owner, guest, and late
-joiner before comparing each timeline to API events. In the clean run, all three
-UI sequences matched API sequences 1–19 and the marker list contained one ID.
+A green DOM label is not enough. The runner compares:
 
-## Phase 7 blind mutation evidence
+- rendered telemetry and Cesium coordinates with API and simulator truth;
+- decoded video frame progress with live or frozen media;
+- server age and independent freshness thresholds;
+- marker and message state across users;
+- event sequences across late join and reconnect;
+- closed history and denied mutations.
 
-The runner never reads bug-switch state. The external campaign enables one bug
-at a time and runs the same E2E checks. The recorded campaign has a **healthy
-clean baseline** and **6/6 intended catches**:
+The runner writes JSON and screenshots. It does not read bug switch state.
 
-| Injected bug | Intended check and observed evidence |
-|---|---|
-| `double-join` | `L1.owner-guest-join`: 2 requests created 2 guest IDs. |
-| `frozen-video-live` | `L2.video-freeze-detection`: label stayed live while 71 decoded frames were unchanged for 4,547 ms. |
-| `stale-position-live` | `L2.telemetry-freshness-transitions`: position remained live at 3,517 ms lag. |
-| `telemetry-swapped-between-drones` | `L2.telemetry-drone-attribution`: UI/map position was 150 m from API and simulator truth. |
-| `duplicate-markers-after-reconnect` | `L3.reconnect-replay-deduplication`: API expected one marker; UI rendered an extra `-replay-copy`. |
-| `out-of-order-timeline` | `L3.late-join-catchup`: API sequences 1–13; UI displayed 12–1, then 13. |
+## 4. Why map, video, live data and multi-user are hard to test, and my answer
 
-The telemetry-swap run also recorded an ancillary video-freeze check failure
-while frames continued advancing; the intended attribution check independently
-caught the mutation. Campaign evidence: [campaign.json](../artifacts/e2e/phase7/2026-12-30T18-04-40.115Z/campaign.json).
+Maps can look correct while entities or drone attribution are wrong. I use an
+opt-in Cesium probe and compare rendered coordinates with external truth.
+
+Video clock text can move while decoded frames are frozen. I wait for WHEP
+startup, then compare frame counts and stable frame periods. This check is
+sometimes flaky.
+
+Telemetry can be old, delayed, stale, or disconnected. I use independent server
+age, source connection, and monotonic elapsed time. I do not use the UI helper
+as the oracle.
+
+Multiple users add replay and timing risks. I wait for all contexts to connect,
+then compare marker IDs and event sequences.
+
+## 5. Levels and categories covered, and not covered
+
+L1 covers mobile layout and the join/journey flow. L2 covers API data, map
+coordinates, video, and telemetry. L3 covers multi-user sharing, late join,
+reconnect, isolation, and closed history.
+
+I did not add reliable load testing, soak testing, formal accessibility audits,
+real account security, or thermal/media uploads. I did not verify production-scale
+network loss or distributed persistence.
+
+## 6. Injected bugs
+
+| Bug | Level | How caught | Evidence |
+|---|---|---|---|
+| `double-join` | L1 | Counted join requests and guests. | 2 guest IDs, not 1. |
+| `frozen-video-live` | L2 | Compared frame progress with label. | 71 or 65 frames stayed unchanged. |
+| `stale-position-live` | L2 | Independent lag crossed delayed threshold. | UI remained live near 3.5 s lag. |
+| `telemetry-swapped-between-drones` | L2 | Compared API, simulator, UI and map. | UI/map error was about 150 m. |
+| `duplicate-markers-after-reconnect` | L3 | Compared API and rendered marker IDs. | Extra `-replay-copy` marker appeared. |
+| `out-of-order-timeline` | L3 | Compared API and UI sequences. | UI showed 12 through 1, then 13. |
+
+The latest campaign caught all 6 injected bugs.
+
+## 7. Problems I faced and how I solved them
+
+| Problem | Kind | Cause and fix |
+|---|---|---|
+| npm missing on Mac | Setup | No local Node/npm; use Docker or Node 20 local setup. |
+| Missing Rollup after mixed Docker/Mac installs | Setup | Restore dependencies; exact reports are not available. |
+| Agent edited wrong folder | Setup | Name exact files and review the diff. Exact log is unavailable. |
+| E2E used 4010 instead of 5173 | Setup | Docker and Node use different ports; Node E2E uses 5173. |
+| Video freeze looked healthy | Product/test | UI lacked frame progress; runner now waits for and compares frames. |
+| Telemetry freshness looked wrong | Product/test | Mixed clock bases; use server age and independent monotonic thresholds. |
+| Map probe/reconnect sampled early | Test | Wait for Cesium and every participant. |
+| Double-join did not trigger first | Test/campaign | Cause not proven; clear switches, then later campaign caught it. |
+| Campaign interrupted with bug on | Setup | Clear before and finally; exact interruption log is unavailable. |
+
+The video-freeze check is sometimes flaky. It is not guaranteed on every run.
+
+## 8. Test results
+
+- Unit and oracle suite: 52/52 passed on 31 December 2026.
+- Repository typecheck: passed.
+- Latest clean E2E report: 14/14 passed.
+- Latest mutation campaign: 6/6 caught.
+- Clean run used the Node/Vite frontend on port 5173.
+
+Earlier exploratory runs were unhealthy when injected faults or timing affected
+a check. I report the latest clean and campaign evidence.
+
+## 9. Cost and flakiness
+
+I kept no AI-token or billing record, so I cannot state agent cost. Local runs
+used Docker, Chromium, and existing dependencies.
+
+WHEP startup, media timing, Cesium startup, and reconnect timing cause flakiness.
+Startup waits, bounded polling, independent oracles, and participant-ready waits
+reduce false failures. Video freeze still needs repetition.
+
+## 10. Tools and models
+
+I used TypeScript, React, Vite, Vitest, Playwright, Docker, Express, Socket.IO,
+Cesium, MediaMTX, and VS Code Copilot coding agents. Saved reports do not identify
+the underlying AI model or model cost.
+
+## 11. Next two weeks
+
+I would add load, soak, repeated network, and repeated video runs. I would add
+stable screenshot baselines and a test-quality dashboard.
+
+I would add direct and group messaging, richer reports, and stronger identity
+and permission testing. Real distributed persistence would remain outside the
+no-database MVP.
