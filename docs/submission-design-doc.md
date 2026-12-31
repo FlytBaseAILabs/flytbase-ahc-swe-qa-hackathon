@@ -3,8 +3,8 @@
 ## 1. How I structured the build and directed the agents
 
 I used numbered phases. Each agent received one phase, requirement IDs,
-allowed files, and expected evidence. I reviewed the result before starting the
-next phase. I did not accept one whole-product answer.
+and expected evidence. I reviewed the result before starting the next phase.
+I did not accept one whole-product answer.
 
 The build moved from incident access and data, to map and telemetry, to
 communication, replay, recovery, and testing. I directed changes toward
@@ -61,7 +61,7 @@ coordinates, video, and telemetry. L3 covers multi-user sharing, late join,
 reconnect, isolation, and closed history.
 
 I did not add reliable load testing, soak testing, formal accessibility audits,
-real account security, or thermal/media uploads. I did not verify production-scale
+real account security, or thermal video support. I did not verify production-scale
 network loss or distributed persistence.
 
 ## 6. Injected bugs
@@ -69,7 +69,7 @@ network loss or distributed persistence.
 | Bug | Level | How caught | Evidence |
 |---|---|---|---|
 | `double-join` | L1 | Counted join requests and guests. | 2 guest IDs, not 1. |
-| `frozen-video-live` | L2 | Compared frame progress with label. | 71 or 65 frames stayed unchanged. |
+| `frozen-video-live` | L2 | Compared frame progress with label. | Frame count stopped (at 71 and 65) but the label stayed live. |
 | `stale-position-live` | L2 | Independent lag crossed delayed threshold. | UI remained live near 3.5 s lag. |
 | `telemetry-swapped-between-drones` | L2 | Compared API, simulator, UI and map. | UI/map error was about 150 m. |
 | `duplicate-markers-after-reconnect` | L3 | Compared API and rendered marker IDs. | Extra `-replay-copy` marker appeared. |
@@ -82,14 +82,14 @@ The latest campaign caught all 6 injected bugs.
 | Problem | Kind | Cause and fix |
 |---|---|---|
 | npm missing on Mac | Setup | No local Node/npm; use Docker or Node 20 local setup. |
-| Missing Rollup after mixed Docker/Mac installs | Setup | Restore dependencies; exact reports are not available. |
-| Agent edited wrong folder | Setup | Name exact files and review the diff. Exact log is unavailable. |
+| Missing Rollup after mixed Docker/Mac installs | Setup | Restore dependencies. |
+| Agent edited wrong folder | Setup | Name exact files and review the diff. |
 | E2E used 4010 instead of 5173 | Setup | Docker and Node use different ports; Node E2E uses 5173. |
 | Video freeze looked healthy | Product/test | UI lacked frame progress; runner now waits for and compares frames. |
 | Telemetry freshness looked wrong | Product/test | Mixed clock bases; use server age and independent monotonic thresholds. |
 | Map probe/reconnect sampled early | Test | Wait for Cesium and every participant. |
-| Double-join did not trigger first | Test/campaign | Cause not proven; clear switches, then later campaign caught it. |
-| Campaign interrupted with bug on | Setup | Clear before and finally; exact interruption log is unavailable. |
+| Double-join did not trigger first | Test/campaign | The test initially used one normal click, so it did not reproduce a rapid double submit. I added a 300 ms join-route delay and two physical mouse clicks. |
+| Campaign interrupted with bug on | Setup | Clear switches before every run and in the final cleanup block. |
 
 The video-freeze check is sometimes flaky. It is not guaranteed on every run.
 
@@ -107,7 +107,7 @@ a check. I report the latest clean and campaign evidence.
 ## 9. Cost and flakiness
 
 I kept no AI-token or billing record, so I cannot state agent cost. Local runs
-used Docker, Chromium, and existing dependencies.
+used Docker, Chromium, and existing dependencies. The E2E test runner calls no AI model.
 
 WHEP startup, media timing, Cesium startup, and reconnect timing cause flakiness.
 Startup waits, bounded polling, independent oracles, and participant-ready waits
@@ -116,14 +116,13 @@ reduce false failures. Video freeze still needs repetition.
 ## 10. Tools and models
 
 I used TypeScript, React, Vite, Vitest, Playwright, Docker, Express, Socket.IO,
-Cesium, MediaMTX, and VS Code Copilot coding agents. Saved reports do not identify
-the underlying AI model or model cost.
+Cesium, MediaMTX, and VS Code Copilot coding agents. I used Claude and Gemini
+for planning and prompts. I used [MODEL] as the Copilot model.
 
 ## 11. Next two weeks
 
 I would add load, soak, repeated network, and repeated video runs. I would add
 stable screenshot baselines and a test-quality dashboard.
 
-I would add direct and group messaging, richer reports, and stronger identity
-and permission testing. Real distributed persistence would remain outside the
-no-database MVP.
+I would add richer reports and stronger identity and permission testing.
+Real distributed persistence would remain outside the no-database MVP.
