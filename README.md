@@ -134,6 +134,19 @@ docker compose -f docker-compose.yml up --build   # production-style images (sta
 docker compose down                          # stop everything
 ```
 
+For the multi-user end-to-end runner, start the Node-mode stack with `npm run dev`
+(the frontend is on :5173), then in another terminal run:
+
+```bash
+npm run e2e:install
+npm run e2e
+```
+
+The runner refuses pre-existing control faults. It writes a JSON evidence report
+and screenshots under `artifacts/e2e/`. Raw browser traces are omitted because
+they can retain scoped access tokens. Override endpoints with `BASE_URL` and
+`API_URL`, or choose an output directory with `E2E_OUTPUT_DIR`.
+
 ## 6. What is in the repo
 
 ```

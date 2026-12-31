@@ -1,5 +1,9 @@
 import { useTelemetryStore } from '../store/telemetry.store';
 import { TESTIDS } from '../testids';
+import { classifyFreshness, freshnessAgeMs } from '../freshness';
+import { socketClient } from '../socket/socket-client';
+import { useEffect, useState } from 'react';
+import { useInjectedBug } from '../bug-switches';
 
 const WIND_DIRS = ['N/A', 'calm', 'N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 
@@ -13,6 +17,7 @@ function windLabel(dir: number | undefined): string {
 }
 
 export function TelemetryPanel() {
+  const stalePositionBug = useInjectedBug('stale-position-live');
   const selected = useTelemetryStore((s) => s.selectedDeviceId);
   const devices = useTelemetryStore((s) => s.devices);
   const data = useTelemetryStore((s) => s.data);
@@ -25,6 +30,10 @@ export function TelemetryPanel() {
   const pos = drone?.global_position;
   const wind = dock?.weather.wind;
   const status = drone?.flight_status?.flight_status ?? 'unknown';
+  const receivedAt = useTelemetryStore((s) => s.receivedAt);
+  const sourceConnected = useTelemetryStore((s) => s.sourceConnected);
+  const [socketConnected, setSocketConnected] = useState(socketClient.status === 'connected');
+  useEffect(() => socketClient.onStatus((status) => setSocketConnected(status === 'connected')), []);
 
   const rows: Array<{ label: string; value: string; testid: string }> = [
     { label: 'Battery', value: fmt(drone?.battery?.percent, '%', 0), testid: TESTIDS.telemetryBattery },
@@ -42,6 +51,32 @@ export function TelemetryPanel() {
     { label: 'Dist. from home', value: fmt(pos?.home_position.distance, 'm', 0), testid: TESTIDS.telemetryHomeDistance },
   ];
 
+  const knownAttributes = new Set([
+    'heartbeat', 'global_position', 'attitude', 'battery',
+    'flight_status', 'video', 'dock',
+  ]);
+  const dynamicRows = drone
+    ? Object.entries(drone)
+        .filter(([attribute]) => !knownAttributes.has(attribute))
+        .map(([attribute, payload]) => ({
+          label: attribute.replaceAll('_', ' '),
+          value: typeof payload === 'object' && payload !== null
+            ? JSON.stringify(payload) ?? 'null'
+            : String(payload ?? '—'),
+          testid: `telemetry-dynamic-${attribute}`,
+        }))
+    : [];
+  const positionReceivedAt = droneId ? receivedAt[droneId]?.global_position : undefined;
+  const positionAgeMs = freshnessAgeMs(positionReceivedAt);
+  const freshness = stalePositionBug
+    ? !positionReceivedAt ? 'unavailable' : socketConnected ? 'live' : 'disconnected'
+    : classifyFreshness(
+        positionAgeMs,
+        socketConnected,
+        droneId ? sourceConnected[droneId] !== false : false,
+        !!positionReceivedAt,
+      );
+
   return (
     <section className="panel">
       <h2 className="panel-title">
@@ -50,8 +85,12 @@ export function TelemetryPanel() {
           {status}
         </span>
       </h2>
+      <div className={`freshness freshness-${freshness}`} data-testid="telemetry-freshness">
+        {freshness}
+        {positionAgeMs !== null ? ` · ${Math.floor(positionAgeMs / 1000)}s ago` : ''}
+      </div>
       <dl className="telemetry">
-        {rows.map((r) => (
+        {[...rows, ...dynamicRows].map((r) => (
           <div key={r.testid} className="telemetry-row">
             <dt>{r.label}</dt>
             <dd data-testid={r.testid}>{r.value}</dd>

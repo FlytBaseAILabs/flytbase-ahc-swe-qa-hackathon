@@ -81,6 +81,34 @@ curl -X POST localhost:4000/api/control/fault -H 'content-type: application/json
 curl -X DELETE localhost:4000/api/control/fault
 ```
 
+## Injected bug switches
+
+These are separate from environment faults. They intentionally introduce realistic
+product defects for the black-box E2E assignment; all switches start off after
+backend restart. The frontend reads the selected set when it loads, so reload
+the cockpit after changing switches manually.
+
+| `kind` | Injected behavior |
+|---|---|
+| `double-join` | A quick double-click can submit Join twice. |
+| `frozen-video-live` | The video label can remain live while decoded frames are frozen. |
+| `stale-position-live` | A connected socket can make an old position appear live. |
+| `telemetry-swapped-between-drones` | Two drones' telemetry can be associated with the wrong device. |
+| `duplicate-markers-after-reconnect` | Reconnect replay can render a duplicate map marker. |
+| `out-of-order-timeline` | Timeline replay can display events out of sequence. |
+
+```bash
+curl -X POST localhost:4000/api/control/bugs -H 'content-type: application/json' \
+  -d '{"kind":"frozen-video-live","enabled":true}'
+curl localhost:4000/api/control/bugs
+curl -X DELETE localhost:4000/api/control/bugs
+```
+
+`npm run e2e:bug-campaign` runs a clean baseline followed by each switch,
+one at a time. The campaign driver configures the switches, but `e2e/run.ts`
+does not inspect them; it evaluates the same product invariants in every run.
+Each run keeps its report under `artifacts/e2e/phase7/`.
+
 ## Socket protocol
 
 The cockpit talks to the backend the same way the real FlytBase Cockpit does:

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import * as Cesium from 'cesium';
 import 'cesium/Build/Cesium/Widgets/widgets.css';
-import type { DeviceInfo } from '@cockpit/protocol';
+import type { DeviceInfo, IncidentParticipant, IncidentMarker, IncidentObservation } from '@cockpit/protocol';
 import { config, type MapTerrain, type MapTiles } from '../config';
 import { useTelemetryStore, type TelemetryState } from '../store/telemetry.store';
 import { TESTIDS } from '../testids';
@@ -35,6 +35,20 @@ const MIN_HEIGHT_LINE_M = 0.5;
 const PITCH_2D = -Cesium.Math.PI_OVER_TWO;
 const PITCH_3D = Cesium.Math.toRadians(-45);
 export type MapView = '2d' | '3d';
+
+interface E2EMapSnapshot {
+  entities: Array<{ id: string; latitude: number; longitude: number }>;
+  telemetry: Record<string, unknown>;
+  receivedAt: Record<string, Record<string, { ageMsAtReceipt: number; receivedAtMonotonicMs: number }>>;
+  sourceConnected: Record<string, boolean>;
+  selectedDeviceId: string | null;
+}
+
+declare global {
+  interface Window {
+    __cockpitE2EMapSnapshot?: () => E2EMapSnapshot;
+  }
+}
 
 function dockIcon(online: boolean, selected: boolean): string {
   if (online) return selected ? DOCK_ICON.onlineSelected : DOCK_ICON.onlineUnselected;
@@ -137,7 +151,7 @@ function tuneScene(viewer: Cesium.Viewer): void {
 const trackId = (id: string) => `track:${id}`;
 const heightLineId = (id: string) => `hline:${id}`;
 const heightLabelId = (id: string) => `hlabel:${id}`;
-const DERIVED_PREFIXES = ['track:', 'hline:', 'hlabel:'];
+const DERIVED_PREFIXES = ['track:', 'hline:', 'hlabel:', 'participant:', 'marker:', 'observation:'];
 
 /** Device id an entity belongs to (strips track/height-line/height-label prefixes). */
 function ownerId(entityId: string): string {
@@ -211,8 +225,82 @@ function syncEntities(
   state: TelemetryState,
   flownHome: { current: boolean },
   ground: Map<string, number>,
+  participants: IncidentParticipant[] = [],
+  markers: IncidentMarker[] = [],
+  observations: IncidentObservation[] = [],
 ): void {
   const byId = new Map<string, DeviceInfo>(state.devices.map((d) => [d.id, d]));
+
+  for (const participant of participants) {
+    if (!participant.location || participant.joinState === 'left') continue;
+    const id = `participant:${participant.id}`;
+    const entity = viewer.entities.getOrCreateEntity(id);
+    entity.position = new Cesium.ConstantPositionProperty(Cesium.Cartesian3.fromDegrees(
+      participant.location.longitude,
+      participant.location.latitude,
+      groundHeight(viewer, ground, id, participant.location.longitude, participant.location.latitude),
+    ));
+    if (!entity.point) {
+      entity.point = new Cesium.PointGraphics({
+        pixelSize: 12,
+        color: Cesium.Color.fromCssColorString('#78CEA7'),
+        outlineColor: Cesium.Color.WHITE,
+        outlineWidth: 2,
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
+      });
+      entity.label = new Cesium.LabelGraphics({
+        text: participant.name,
+        font: '12px Inter, sans-serif',
+        fillColor: Cesium.Color.WHITE,
+        outlineColor: Cesium.Color.BLACK,
+        outlineWidth: 2,
+        style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+        verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+        pixelOffset: new Cesium.Cartesian2(0, -10),
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
+      });
+    }
+    entity.label!.text = new Cesium.ConstantProperty(`${participant.name} · ${participant.role}`);
+  }
+
+  for (const marker of markers) {
+    if (marker.status !== 'active') continue;
+    const id = `marker:${marker.id}`;
+    const entity = viewer.entities.getOrCreateEntity(id);
+    entity.position = new Cesium.ConstantPositionProperty(Cesium.Cartesian3.fromDegrees(marker.longitude, marker.latitude, 20));
+    if (!entity.point) {
+      entity.point = new Cesium.PointGraphics({
+        pixelSize: 16,
+        color: Cesium.Color.fromCssColorString('#FDB022'),
+        outlineColor: Cesium.Color.WHITE,
+        outlineWidth: 2,
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
+      });
+      entity.label = new Cesium.LabelGraphics({
+        font: '12px Inter, sans-serif',
+        fillColor: Cesium.Color.WHITE,
+        outlineColor: Cesium.Color.BLACK,
+        outlineWidth: 2,
+        style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+        verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+        pixelOffset: new Cesium.Cartesian2(0, -10),
+      });
+    }
+    entity.label!.text = new Cesium.ConstantProperty(marker.label);
+  }
+
+  for (const observation of observations) {
+    const id = `observation:${observation.id}`;
+    const entity = viewer.entities.getOrCreateEntity(id);
+    entity.position = new Cesium.ConstantPositionProperty(Cesium.Cartesian3.fromDegrees(observation.longitude, observation.latitude, 30));
+    if (!entity.billboard) {
+      entity.billboard = new Cesium.BillboardGraphics({
+        image: new Cesium.ConstantProperty('assets/docks/online-selected-dock.svg'),
+        width: 28,
+        height: 28,
+      });
+    }
+  }
 
   for (const device of state.devices) {
     const dd = state.data[device.id];
@@ -308,7 +396,16 @@ function syncEntities(
   }
 
   for (const entity of viewer.entities.values.slice()) {
-    if (!byId.has(ownerId(String(entity.id)))) viewer.entities.remove(entity);
+    const id = String(entity.id);
+    if (id.startsWith('participant:')) {
+      if (!participants.some((participant) => `participant:${participant.id}` === id)) viewer.entities.remove(entity);
+    } else if (id.startsWith('marker:')) {
+      if (!markers.some((marker) => `marker:${marker.id}` === id && marker.status === 'active')) viewer.entities.remove(entity);
+    } else if (id.startsWith('observation:')) {
+      if (!observations.some((observation) => `observation:${observation.id}` === id)) viewer.entities.remove(entity);
+    } else if (!byId.has(ownerId(id))) {
+      viewer.entities.remove(entity);
+    }
   }
 
   viewer.scene.requestRender();
@@ -330,9 +427,23 @@ function setView(viewer: Cesium.Viewer, view: MapView): void {
   });
 }
 
-export function CesiumMap() {
+export function CesiumMap({
+  participants = [],
+  markers = [],
+  observations = [],
+}: {
+  participants?: IncidentParticipant[];
+  markers?: IncidentMarker[];
+  observations?: IncidentObservation[];
+}) {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<Cesium.Viewer | null>(null);
+  const participantsRef = useRef(participants);
+  const markersRef = useRef(markers);
+  const observationsRef = useRef(observations);
+  participantsRef.current = participants;
+  markersRef.current = markers;
+  observationsRef.current = observations;
   const [view, setViewState] = useState<MapView>('3d');
 
   useEffect(() => {
@@ -341,6 +452,28 @@ export function CesiumMap() {
 
     const viewer = new Cesium.Viewer(container, viewerOptions());
     viewerRef.current = viewer;
+    const exposeE2EProbe = import.meta.env.DEV && sessionStorage.getItem('cockpit-e2e') === '1';
+    if (exposeE2EProbe) {
+      window.__cockpitE2EMapSnapshot = () => {
+        const state = useTelemetryStore.getState();
+        return {
+          entities: viewer.entities.values.flatMap((entity) => {
+            const position = entity.position?.getValue(Cesium.JulianDate.now());
+            if (!position) return [];
+            const cartographic = Cesium.Cartographic.fromCartesian(position, viewer.scene.globe.ellipsoid);
+            return [{
+              id: String(entity.id),
+              latitude: Cesium.Math.toDegrees(cartographic.latitude),
+              longitude: Cesium.Math.toDegrees(cartographic.longitude),
+            }];
+          }),
+          telemetry: state.data,
+          receivedAt: state.receivedAt,
+          sourceConnected: state.sourceConnected,
+          selectedDeviceId: state.selectedDeviceId,
+        };
+      };
+    }
     tuneScene(viewer);
     void applyTerrain(viewer, config.mapTerrain);
     const ground = new Map<string, number>();
@@ -358,9 +491,9 @@ export function CesiumMap() {
       if (devices.some((d) => d.id === deviceId && d.type === 'drone')) select(deviceId);
     }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
 
-    syncEntities(viewer, useTelemetryStore.getState(), flownHome, ground);
+    syncEntities(viewer, useTelemetryStore.getState(), flownHome, ground, participantsRef.current, markersRef.current, observationsRef.current);
     const unsubscribe = useTelemetryStore.subscribe((state) => {
-      syncEntities(viewer, state, flownHome, ground);
+      syncEntities(viewer, state, flownHome, ground, participantsRef.current, markersRef.current, observationsRef.current);
       panToDevice(viewer, state, lastPanSeq, ground);
     });
 
@@ -368,9 +501,17 @@ export function CesiumMap() {
       unsubscribe();
       handler.destroy();
       viewerRef.current = null;
+      if (exposeE2EProbe) delete window.__cockpitE2EMapSnapshot;
       viewer.destroy();
     };
   }, []);
+
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (viewer) {
+      syncEntities(viewer, useTelemetryStore.getState(), { current: true }, new Map(), participants, markers, observations);
+    }
+  }, [participants, markers, observations]);
 
   const choose = (next: MapView) => {
     const viewer = viewerRef.current;

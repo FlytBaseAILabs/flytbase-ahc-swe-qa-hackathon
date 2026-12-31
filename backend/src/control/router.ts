@@ -1,11 +1,25 @@
 import { Router } from 'express';
-import { FAULT_KINDS } from '@cockpit/protocol';
-import type { AddDroneRequest, Command, FaultKind, FaultRequest, SimControl, VideoControl } from '@cockpit/protocol';
+import { FAULT_KINDS, INJECTED_BUG_KINDS } from '@cockpit/protocol';
+import type {
+  AddDroneRequest,
+  Command,
+  FaultKind,
+  FaultRequest,
+  InjectedBugRequest,
+  SimControl,
+  VideoControl,
+} from '@cockpit/protocol';
+import type { BugSwitches } from './bug-switches.js';
 import type { FaultController } from './faults.js';
 import type { SimClient } from './sim-client.js';
 import type { VideoController } from './video.js';
 
-export function controlRouter(sim: SimClient, video: VideoController, faults: FaultController): Router {
+export function controlRouter(
+  sim: SimClient,
+  video: VideoController,
+  faults: FaultController,
+  bugs: BugSwitches,
+): Router {
   const r = Router();
 
   const proxy = async (res: import('express').Response, fn: () => Promise<unknown>) => {
@@ -87,6 +101,21 @@ export function controlRouter(sim: SimClient, video: VideoController, faults: Fa
     if (!FAULT_KINDS.includes(kind)) return res.status(400).json({ error: 'unknown fault kind' });
     res.json({ faults: await faults.clear(kind, typeof req.query.deviceId === 'string' ? req.query.deviceId : undefined) });
   });
+
+  r.get('/bugs', (_req, res) => res.json({ bugs: bugs.list() }));
+
+  r.post('/bugs', (req, res) => {
+    const body = req.body as InjectedBugRequest;
+    if (!INJECTED_BUG_KINDS.includes(body?.kind)) {
+      return res.status(400).json({ error: `kind must be one of ${INJECTED_BUG_KINDS.join(', ')}` });
+    }
+    if (typeof body.enabled !== 'boolean') {
+      return res.status(400).json({ error: 'enabled must be a boolean' });
+    }
+    res.json({ bugs: bugs.set(body.kind, body.enabled) });
+  });
+
+  r.delete('/bugs', (_req, res) => res.json({ bugs: bugs.clear() }));
 
   return r;
 }

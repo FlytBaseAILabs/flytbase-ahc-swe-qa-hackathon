@@ -13,13 +13,19 @@ export class SocketClient {
 
   private socket: Socket | null = null;
   private handlers = new Map<string, Set<Handler>>();
+  private eventHandlers = new Map<string, Set<Handler>>();
   private statusListeners = new Set<(s: SocketStatus) => void>();
+  private incidentSubscriptions = new Map<string, { token: string; cursor: () => number }>();
 
-  connect(url: string, orgId: string): void {
+  connect(
+    url: string,
+    orgId: string,
+    incidentAuth?: { incidentId: string; participantToken: string },
+  ): void {
     if (this.socket) this.disconnect();
     this.setStatus('connecting');
     const socket = io(url, {
-      auth: { 'org-id': orgId },
+      auth: incidentAuth ?? { 'org-id': orgId },
       reconnection: true,
       reconnectionDelay: 1000,
       reconnectionDelayMax: 5000,
@@ -30,6 +36,12 @@ export class SocketClient {
       this.setStatus('connected');
       for (const topic of this.handlers.keys()) {
         socket.emit(CLIENT_EVENTS.SUBSCRIBE, { topic });
+      }
+      for (const [incidentId, subscription] of this.incidentSubscriptions) {
+        socket.emit('IncidentSubscribe', {
+          afterSequence: subscription.cursor(),
+          incidentId,
+        });
       }
     });
 
@@ -62,8 +74,9 @@ export class SocketClient {
 
     socket.onAny((event: string, payload: unknown) => {
       const set = this.handlers.get(event);
-      if (!set) return;
-      for (const h of set) h(payload);
+      if (set) for (const h of set) h(payload);
+      const eventSet = this.eventHandlers.get(event);
+      if (eventSet) for (const h of eventSet) h(payload);
     });
   }
 
@@ -80,6 +93,40 @@ export class SocketClient {
     this.statusListeners.add(cb);
     return () => {
       this.statusListeners.delete(cb);
+    };
+  }
+
+  onEvent(event: string, handler: Handler): () => void {
+    let set = this.eventHandlers.get(event);
+    if (!set) {
+      set = new Set();
+      this.eventHandlers.set(event, set);
+    }
+    set.add(handler);
+    return () => {
+      set?.delete(handler);
+      if (set?.size === 0) this.eventHandlers.delete(event);
+    };
+  }
+
+  emit(event: string, payload?: unknown): void {
+    if (payload === undefined) this.socket?.emit(event);
+    else this.socket?.emit(event, payload);
+  }
+
+  subscribeIncident(incidentId: string, token: string, cursor: () => number): () => void {
+    const subscription = { token, cursor };
+    this.incidentSubscriptions.set(incidentId, subscription);
+    if (this.socket?.connected) {
+      this.socket.emit('IncidentSubscribe', {
+        afterSequence: cursor(),
+        incidentId,
+      });
+    }
+    return () => {
+      if (this.incidentSubscriptions.get(incidentId) !== subscription) return;
+      this.incidentSubscriptions.delete(incidentId);
+      if (this.socket?.connected) this.socket.emit('IncidentUnsubscribe');
     };
   }
 

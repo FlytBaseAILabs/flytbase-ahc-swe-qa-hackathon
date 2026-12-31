@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { classifyFreshness, freshnessAgeMs } from '../freshness';
 import { useTelemetryStore } from './telemetry.store';
 
 const gp = (lat: number, lon: number) => ({
@@ -36,6 +37,22 @@ describe('telemetry store', () => {
   it('applies payloads per device and attribute', () => {
     useTelemetryStore.getState().applyPayload('drone-1', 'battery', { percent: 88 });
     expect(useTelemetryStore.getState().data['drone-1']?.battery).toEqual({ percent: 88 });
+  });
+
+  it('preserves old snapshot age and does not refresh position from another topic', () => {
+    const store = useTelemetryStore.getState();
+    store.applyPayload('drone-1', 'global_position', gp(18, 73), 12_000);
+    const positionReceipt = useTelemetryStore.getState().receivedAt['drone-1']?.global_position;
+    expect(positionReceipt?.ageMsAtReceipt).toBe(12_000);
+    if (!positionReceipt) throw new Error('global-position receipt was not stored');
+
+    store.applyPayload('drone-1', 'heartbeat', { status: 'connected' }, 0);
+
+    const positionAge = freshnessAgeMs(
+      useTelemetryStore.getState().receivedAt['drone-1']?.global_position,
+      positionReceipt.receivedAtMonotonicMs,
+    );
+    expect(classifyFreshness(positionAge, true, true)).toBe('stale');
   });
 
   it('appends global_position to the track and caps it at 2000 points', () => {

@@ -1,16 +1,30 @@
 {
   "name": "flytbase-ahc-swe-qa-hackathon",
   "private": true,
-  "workspaces": ["protocol", "backend", "simulator", "frontend"],
+  "workspaces": [
+    "protocol",
+    "backend",
+    "simulator",
+    "frontend"
+  ],
   "scripts": {
     "dev": "concurrently -k -n backend,simulator,frontend -c blue,green,magenta \"npm run dev:backend\" \"npm run dev:simulator\" \"npm run dev:frontend\"",
     "dev:backend": "npm run dev -w backend",
     "dev:simulator": "npm run dev -w simulator",
     "dev:frontend": "npm run dev -w frontend",
-    "test": "npm run test -w backend -w simulator -w frontend -w protocol",
-    "typecheck": "npm run typecheck -w backend -w simulator -w frontend -w protocol"
+    "test": "npm run test -w backend -w simulator -w frontend -w protocol && npm run test:e2e-runner",
+    "typecheck": "npm run typecheck -w backend -w simulator -w frontend -w protocol && npm run typecheck:e2e",
+    "test:e2e-runner": "tsx --test e2e/oracles.test.ts",
+    "typecheck:e2e": "tsc --noEmit -p e2e/tsconfig.json",
+    "e2e": "tsx e2e/run.ts",
+    "e2e:bug-campaign": "tsx e2e/bug-campaign.ts",
+    "e2e:install": "playwright install chromium"
   },
   "devDependencies": {
-    "concurrently": "^9.1.0"
+    "@types/node": "^26.6.12",
+    "concurrently": "^9.1.0",
+    "playwright": "^1.66.1",
+    "tsx": "^4.23.18",
+    "typescript": "^7.1.2"
   }
 }
